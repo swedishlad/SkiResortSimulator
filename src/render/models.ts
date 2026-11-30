@@ -192,6 +192,64 @@ export function buildingModel(type: BuildingTypeId, tier: number): LowPoly {
       m.box(5.4, 0.3, 0.3, -3, 1.8, 6.2, WOOD_DARK);
       break;
     }
+    case 'substation': {
+      const n = [1, 2, 3][tier];
+      footing(m, 16, 14);
+      m.box(16, 0.4, 14, 0, 0, 0, '#9aa0a8');
+      for (let i = 0; i < n; i++) {
+        const x = (i - (n - 1) / 2) * 4.8;
+        m.box(3.4, 3.4, 3.4, x, 0.4, -1, '#5c7383').box(3.8, 0.4, 3.8, x, 3.8, -1, STEEL);
+        for (const dx of [-1, 0, 1]) m.box(0.4, 1.6, 0.4, x + dx, 4.2, -1, CREAM);
+      }
+      for (const x of [-6.5, 6.5]) m.box(0.5, 8, 0.5, x, 0.4, -5.6, STEEL_DARK);
+      m.box(14, 0.5, 0.5, 0, 8, -5.6, STEEL_DARK);
+      for (const z of [-7, 7]) m.box(16, 2, 0.15, 0, 0.4, z, STEEL);
+      for (const x of [-8, 8]) m.box(0.15, 2, 14, x, 0.4, 0, STEEL);
+      m.box(1.4, 1.4, 0.2, 4, 0.9, 7.1, '#e0b43a');
+      break;
+    }
+    case 'generator': {
+      const n = tier + 1;
+      footing(m, 6 * n, 5);
+      for (let i = 0; i < n; i++) {
+        const x = (i - (n - 1) / 2) * 6;
+        m.box(5.2, 3.2, 3.6, x, 0, 0, '#e0b43a', { top: ROOF_SNOW });
+        m.box(0.5, 2.6, 0.5, x + 1.8, 3.2, 0, STEEL_DARK);
+        for (const dx of [-1.6, -0.8, 0]) m.box(0.4, 1.6, 0.1, x + dx, 0.8, 1.85, STEEL_DARK);
+      }
+      m.frustum(1.2, 1.2, 3, 8, -3.4 * n, 0, 0, '#b23a2e');
+      break;
+    }
+    case 'windTurbine': {
+      const h = tier === 0 ? 30 : 42;
+      m.box(6, 12, 6, 0, -11.6, 0, STONE_DARK);
+      m.frustum(1.6, 0.8, h, 8, 0, 0, 0, '#eef1f4');
+      m.box(1.9, 1.9, 4.6, 0, h - 0.9, 0.4, '#e3e8ed');
+      break;
+    }
+    case 'solar': {
+      const rows = tier === 0 ? 3 : 5;
+      for (let r = 0; r < rows; r++) {
+        const z = (r - (rows - 1) / 2) * 5;
+        for (let i = 0; i < 4; i++) {
+          const x = (i - 1.5) * 5.6;
+          m.box(0.3, 6, 0.3, x, -4.4, z, STEEL_DARK);
+          m.ramp(5.2, [[z - 1.5, 2.9], [z + 1.5, 1.2]], 1.0, '#1d3b66', '#8d97a3', x);
+        }
+      }
+      break;
+    }
+    case 'battery': {
+      const n = tier === 0 ? 2 : 4;
+      footing(m, 4.4 * n, 7);
+      for (let i = 0; i < n; i++) {
+        const x = (i - (n - 1) / 2) * 4.2;
+        m.box(3.6, 3.6, 6, x, 0, 0, '#eef1f4', { top: ROOF_SNOW }).box(3.65, 0.6, 6.05, x, 2.6, 0, '#2f9e5b');
+      }
+      break;
+    }
+    case 'tubing':
+      break;
     case 'parking': {
       const surface = ['#8d8a86', '#4c5058', '#4c5058'][tier];
       m.box(36, 12, 26, 0, -11.7, 0, surface);
@@ -204,6 +262,21 @@ export function buildingModel(type: BuildingTypeId, tier: number): LowPoly {
     }
   }
   return m;
+}
+
+/** Blades in the x-y plane, spinning about z. */
+export function rotorModel(tier: number): THREE.BufferGeometry {
+  const m = new LowPoly();
+  const r = tier === 0 ? 13 : 18;
+  m.frustum(0.9, 0.9, 0.2, 6, 0, -0.1, 0, '#d8dee4');
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const tip = new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0);
+    const mid = tip.clone().multiplyScalar(0.35);
+    m.bar(new THREE.Vector3(), mid, 0.5, '#eef1f4').bar(mid, tip, 0.28, '#eef1f4');
+    m.bar(tip.clone().multiplyScalar(0.88), tip, 0.32, '#f2672a');
+  }
+  return m.build();
 }
 
 /** Local parking spots for parked cars, by tier. */
@@ -277,15 +350,15 @@ export function midStationModel(type: LiftTypeId, gauge: number): LowPoly {
 
 // --- People and machines -----------------------------------------------------------------------
 
-/** Two parts: the jacket takes the instance colour, the rest keeps its own. */
-export function personModel(): { jacket: THREE.BufferGeometry; rest: THREE.BufferGeometry } {
+/** Three parts: the jacket takes the instance colour, the rest keeps its own, and tubers leave the skis off. */
+export function personModel(): { jacket: THREE.BufferGeometry; rest: THREE.BufferGeometry; skis: THREE.BufferGeometry } {
   const jacket = new LowPoly().box(1.25, 1.4, 0.85, 0, 1.35, 0, '#ffffff').box(0.36, 1.1, 0.45, -0.8, 1.5, 0.15, '#ffffff').box(0.36, 1.1, 0.45, 0.8, 1.5, 0.15, '#ffffff').build();
   const rest = new LowPoly()
     .box(0.5, 1.2, 0.6, -0.32, 0.18, 0, '#2c3440').box(0.5, 1.2, 0.6, 0.32, 0.18, 0, '#2c3440')
     .box(0.8, 0.78, 0.8, 0, 2.8, 0, '#e2b48c', { top: '#39404c' }).box(0.86, 0.36, 0.86, 0, 3.4, 0, '#39404c').box(0.84, 0.26, 0.2, 0, 3.12, 0.38, '#20262e')
-    .box(0.3, 0.14, 3.6, -0.36, 0.04, 0.2, '#d9483b').box(0.3, 0.14, 3.6, 0.36, 0.04, 0.2, '#d9483b')
     .build();
-  return { jacket, rest };
+  const skis = new LowPoly().box(0.3, 0.14, 3.6, -0.36, 0.04, 0.2, '#d9483b').box(0.3, 0.14, 3.6, 0.36, 0.04, 0.2, '#d9483b').build();
+  return { jacket, rest, skis };
 }
 
 export function snowmobileModel(): THREE.BufferGeometry {

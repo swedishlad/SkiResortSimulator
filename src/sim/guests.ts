@@ -2,7 +2,9 @@ import {
   BUILDING_RANGE, BUILDING_TYPES, LAST_CHAIR, LIFT_TYPES, RATINGS, WAGES, WALK_RANGE, WALK_SPEED,
 } from './config';
 import { fairPrice } from './economy';
-import { clamp, dist, lerp, type Vec2 } from './geometry';
+import { clamp, dist, lerp, smoothstep, type Vec2 } from './geometry';
+import { lastChair } from './evening';
+import { rideTube, tubingOpen, tuberPlace } from './tubing';
 import { allQueues, estimateWait, queueAt, queueSpot, ropeMoves } from './lifts';
 import { buildingsNear, samplePath } from './network';
 import { FEATURES, crashChance, parkPull, parkScore, rideFeatures } from './park';
@@ -12,6 +14,12 @@ import { wearRun } from './snow';
 import type { Building, Guest, Lift, Run } from './types';
 
 export const THOUGHTS = {
+  stash: { text: 'Untouched snow in the trees', good: true },
+  trackedOut: { text: 'Off-piste was tracked out', good: false },
+  nightRun: { text: 'Skiing under the lights is magic', good: true },
+  dark: { text: 'The power went out', good: false },
+  tubeFun: { text: 'Tubing was a riot', good: true },
+  tubeWait: { text: 'Long waits for a tube', good: false },
   queueLong: { text: 'Long lift lines', good: false },
   gaveUp: { text: 'Left because the lines were hopeless', good: false },
   queueShort: { text: 'No wait at the lifts', good: true },
@@ -75,6 +83,12 @@ export function runAppeal(sim: Sim, run: Run, skill: number): number {
   if (!info || !sim.runOpen(run, info)) return 0;
   const d = run.rating + 0.5 - idealDifficulty(skill);
   const match = d > 0 ? Math.max(0.03, 1 - 0.78 * d) : Math.max(0.12, 1 + 0.3 * d);
+  if (run.wild) {
+    // Experts only, and only for fresh snow.
+    const nerve = smoothstep(0.5, 0.72, skill);
+    if (nerve <= 0) return 0;
+    return Math.max(0.01, nerve * (0.06 + 1.15 * smoothstep(2, 18, run.powder)) * Math.max(0.35, match));
+  }
   const snow = 0.4 + 0.6 * (run.quality / 100);
   const powder = (Math.min(30, run.powder) / 30) * Math.max(0, skill - 0.4) * 0.9;
   const park = parkPull(run, skill);
@@ -202,7 +216,7 @@ export function rehomeLostGuests(sim: Sim): void {
   for (const g of sim.state.guests) {
     const lostLift = (g.state === 'queue' || g.state === 'riding' || g.state === 'downloading') && !sim.liftById.has(g.liftId);
     const lostRun = g.state === 'skiing' && !sim.net.runs.has(g.runId);
-    const lostBuilding = g.state === 'inside' && !sim.state.buildings.some((b) => b.id === g.buildingId);
+    const lostBuilding = (g.state === 'inside' || g.state === 'tubing') && !sim.state.buildings.some((b) => b.id === g.buildingId);
     if (g.returnRun >= 0 && !sim.net.runs.has(g.returnRun)) g.returnRun = -1;
     if (!lostLift && !lostRun && !lostBuilding) continue;
     g.state = 'walking';
@@ -259,10 +273,12 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
   const home = sim.net.home;
   const atHome = dist(here, home) <= WALK_RANGE + 40;
   if (s.minute >= g.leaveAt || g.happy < 10 || g.energy < 0.06) g.goal = 'home';
-  if (s.minute > LAST_CHAIR) g.goal = 'home';
+  if (s.minute > lastChair(sim)) g.goal = 'home';
 
   if (g.goal === 'home') {
-    if (atHome) {
+    if (g.tubes !== undefined) {
+      walkTo(g, entryPoint(sim), { kind: 'exit' }, 2);
+    } else if (atHome) {
       const exit = entryPoint(sim);
       walkTo(g, g.lodger ? hotelDoor(sim) : exit, { kind: 'exit' }, 2);
     } else {
@@ -272,6 +288,10 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
   }
 
   if (g.cooldown <= 0 && visitNearby(sim, g, here)) return;
+  if (g.tubes !== undefined) {
+    tubeNext(sim, g);
+    return;
+  }
   if (g.goal === 'base') {
     if (atHome) g.goal = 'ski';
     else {
@@ -367,6 +387,23 @@ function chooseStation(sim: Sim, g: Guest, lift: Lift, at: number): number {
     }
   });
   return best;
+}
+
+/** Tubers go round again until their slides run out. */
+function tubeNext(sim: Sim, g: Guest): void {
+  const hills = sim.state.buildings.filter((b) => b.type === 'tubing' && tubingOpen(sim, b));
+  if (hills.length === 0 || (g.tubes ?? 0) <= 0) {
+    if (hills.length === 0 && (g.tubes ?? 0) > 0) {
+      g.happy -= 14;
+      think(sim, g, 'dark');
+    }
+    g.goal = 'home';
+    walkTo(g, entryPoint(sim), { kind: 'exit' }, 2);
+    return;
+  }
+  const b = hills.sort((p, q) => dist(p, g) - dist(q, g))[0];
+  const door = tuberPlace(b, { ...g, seat: -1 });
+  walkTo(g, door, { kind: 'tubing', id: b.id });
 }
 
 /** Takes the next step on the quickest way back to the base. */
@@ -470,6 +507,7 @@ function enterBuilding(sim: Sim, g: Guest, b: Building, use: Guest['use']): void
   const s = sim.state;
   const c = capacity(b);
   const service = WAGES[s.wages].service;
+  if ((use === 'food' || use === 'rest') && sim.unpowered.has(`b${b.id}`)) return refuse(sim, g, b, 'dark', 4);
   if (use === 'toilet' && b.inStalls >= c.stalls) return refuse(sim, g, b, 'toiletLine', 4);
   if ((use === 'food' || use === 'rest') && b.seated >= c.seats) return refuse(sim, g, b, 'lodgeFull', 5);
   g.state = 'inside';
@@ -636,6 +674,22 @@ function stepGuest(sim: Sim, g: Guest, dt: number): void {
     case 'skiing':
       ski(sim, g, dt);
       break;
+    case 'tubing': {
+      const b = s.buildings.find((x) => x.id === g.buildingId);
+      const result = b ? rideTube(sim, g, b, dt) : 'shut';
+      if (result === 'riding') break;
+      if (result === 'done') {
+        g.tubes = (g.tubes ?? 1) - 1;
+        g.laps++;
+        g.happy += 3.2;
+        if (sim.rng.chance(0.15)) think(sim, g, 'tubeFun');
+        if (b) b.visitsToday++;
+      }
+      if (g.waited > 14) think(sim, g, 'tubeWait');
+      g.state = 'walking';
+      decide(sim, g, -1);
+      break;
+    }
     case 'inside': {
       g.timer -= dt;
       if (g.timer > 0) break;
@@ -679,6 +733,16 @@ function arriveAt(sim: Sim, g: Guest): void {
       if (!sim.net.runs.has(a.id)) return decide(sim, g, -1);
       startRun(sim, g, a.id, a.s);
       return;
+    case 'tubing': {
+      const b = sim.state.buildings.find((x) => x.id === a.id);
+      if (!b || !tubingOpen(sim, b)) return decide(sim, g, -1);
+      g.state = 'tubing';
+      g.buildingId = b.id;
+      g.seat = -1;
+      g.s = 0;
+      g.waited = 0;
+      return;
+    }
     case 'building': {
       const b = sim.state.buildings.find((x) => x.id === a.id);
       if (!b) return decide(sim, g, -1);
@@ -782,8 +846,17 @@ function finishRun(sim: Sim, g: Guest, run: Run, share: number): void {
   let fun = d > 0 ? 1 - 0.75 * Math.max(0, d - 0.25) : 1 - 0.26 * Math.max(0, -d - 0.35);
   const q = run.quality / 100;
   const powder = (Math.min(30, run.powder) / 30) * Math.max(0, g.skill - 0.4);
-  fun *= 0.42 + 0.62 * Math.pow(q, 0.8);
+  if (run.wild) {
+    const fresh = smoothstep(2, 18, run.powder);
+    fun *= 0.28 + 0.95 * fresh;
+    if (fresh > 0.6 && sim.rng.chance(0.35)) think(sim, g, 'stash', `Found untouched snow in ${run.name}`);
+    else if (fresh < 0.15 && sim.rng.chance(0.4)) think(sim, g, 'trackedOut', `${run.name} is tracked out`);
+  } else fun *= 0.42 + 0.62 * Math.pow(q, 0.8);
   fun += powder * 0.7;
+  if (run.lights && sim.state.eveningToday && sim.state.minute > 17 * 60) {
+    fun += 0.06;
+    if (sim.rng.chance(0.08)) think(sim, g, 'nightRun');
+  }
   const density = info.skiers / Math.max(1, (info.length * run.width) / 1000);
   fun -= Math.max(0, density - 2.4) * 0.07;
   if (run.park && g.skill > 0.35) {

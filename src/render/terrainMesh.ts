@@ -19,7 +19,7 @@ const FINE_STEP = WORLD / FINE;
 export interface TerrainMesh {
   group: THREE.Group;
   material: THREE.MeshLambertMaterial;
-  uniforms: { uPaint: { value: THREE.Texture | null }; uSlope: { value: number }; uEdges: { value: number } };
+  uniforms: { uPaint: { value: THREE.Texture | null }; uSlope: { value: number }; uEdges: { value: number }; uLight: { value: THREE.Texture | null }; uNight: { value: number } };
   /** Height of the rendered surface, so nothing floats above or sinks into a facet. */
   surface: (x: number, z: number) => number;
   triangles: number;
@@ -70,7 +70,7 @@ export function buildTerrainMesh(terrain: Terrain): TerrainMesh {
     rasterize(fine, p, q, r);
   }
 
-  const uniforms = { uPaint: { value: null as THREE.Texture | null }, uSlope: { value: 0 }, uEdges: { value: 0 } };
+  const uniforms = { uPaint: { value: null as THREE.Texture | null }, uSlope: { value: 0 }, uEdges: { value: 0 }, uLight: { value: null as THREE.Texture | null }, uNight: { value: 0 } };
   const material = terrainMaterial(uniforms);
   const group = new THREE.Group();
   for (const bucket of buckets) {
@@ -252,11 +252,13 @@ function terrainMaterial(uniforms: TerrainMesh['uniforms']): THREE.MeshLambertMa
     shader.uniforms.uPaint = uniforms.uPaint;
     shader.uniforms.uSlope = uniforms.uSlope;
     shader.uniforms.uEdges = uniforms.uEdges;
+    shader.uniforms.uLight = uniforms.uLight;
+    shader.uniforms.uNight = uniforms.uNight;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float aSlope;\nattribute vec3 aCorner;\nvarying vec3 vCorner;\nvarying float vSlope;\nvarying vec2 vPaintUv;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSlope = aSlope;\nvCorner = aCorner;\nvPaintUv = (position.xz + ${HALF.toFixed(1)}) / ${WORLD.toFixed(1)};`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D uPaint;\nuniform float uSlope;\nuniform float uEdges;\nvarying vec3 vCorner;\nvarying float vSlope;\nvarying vec2 vPaintUv;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uPaint;\nuniform float uSlope;\nuniform float uEdges;\nuniform sampler2D uLight;\nuniform float uNight;\nvarying vec3 vCorner;\nvarying float vSlope;\nvarying vec2 vPaintUv;')
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec4 paint = texture2D(uPaint, vPaintUv);
         if (uSlope > 0.0) {
@@ -278,7 +280,9 @@ function terrainMaterial(uniforms: TerrainMesh['uniforms']): THREE.MeshLambertMa
           vec3 ink = dot(ground, vec3(0.3, 0.59, 0.11)) > 0.5 ? vec3(0.10, 0.20, 0.34) : vec3(0.86, 0.91, 0.97);
           ground = mix(ground, ink, line * uEdges * 0.75);
         }
-        diffuseColor.rgb = pow(ground, vec3(2.2));`);
+        diffuseColor.rgb = pow(ground, vec3(2.2));`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        if (uNight > 0.0) totalEmissiveRadiance += diffuseColor.rgb * texture2D(uLight, vPaintUv).r * uNight * vec3(1.0, 0.92, 0.74);`);
   };
   return material;
 }

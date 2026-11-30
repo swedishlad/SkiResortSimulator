@@ -87,6 +87,11 @@ export function difficultyFromDegrees(deg: number): number {
   return Math.min(3.99, 3 + (deg - k) / 15);
 }
 
+/** Trees and ungroomed snow make everything harder. */
+export function wildDifficulty(d: number): number {
+  return Math.min(3.99, Math.max(2, d + 0.55));
+}
+
 export function profilePath(terrain: Terrain, points: readonly Vec2[]): PathProfile {
   const pts = smoothPath(points, PATH_STEP);
   const raw = pts.map((p) => heightAt(terrain, p.x, p.z));
@@ -194,6 +199,7 @@ export function buildNetwork(state: GameState, terrain: Terrain): Network {
   const widths = new Map<number, number>();
   for (const run of state.runs) {
     const profile = profilePath(terrain, run.points);
+    if (run.wild) profile.difficulty = wildDifficulty(profile.difficulty);
     widths.set(run.id, run.width);
     runs.set(run.id, {
       ...profile, id: run.id, startLifts: [], startRun: null, endLifts: [], endMids: [], endRun: null, endHome: false,
@@ -357,6 +363,7 @@ export function solveHomeCosts(
       for (const b of info.branches) cost = Math.min(cost, b.s / 28 + runs.get(b.runId)!.homeCost);
       const run = runById.get(info.id);
       if (run && !run.open) cost += 25;
+      if (run?.wild) cost += 150;
       if (cost < info.homeCost - 0.01) {
         info.homeCost = cost;
         changed = true;

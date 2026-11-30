@@ -71,19 +71,21 @@ export class LowPoly {
   }
 
   /** A solid with a shaped top: the outline is [z, height] pairs, stretched to a width along x. */
-  ramp(w: number, outline: readonly [number, number][], foot: number, top: string, side: string): this {
+  ramp(w: number, outline: readonly [number, number][], foot: number, top: string, side: string, x = 0): this {
     const r = w / 2;
+    const l = x - r;
+    const k = x + r;
     for (let i = 0; i < outline.length - 1; i++) {
       const [z0, y0] = outline[i];
       const [z1, y1] = outline[i + 1];
-      this.quad([-r, y0, z0], [-r, y1, z1], [r, y1, z1], [r, y0, z0], top);
-      this.quad([-r, foot, z0], [-r, foot, z1], [-r, y1, z1], [-r, y0, z0], side);
-      this.quad([r, foot, z1], [r, foot, z0], [r, y0, z0], [r, y1, z1], side);
+      this.quad([l, y0, z0], [l, y1, z1], [k, y1, z1], [k, y0, z0], top);
+      this.quad([l, foot, z0], [l, foot, z1], [l, y1, z1], [l, y0, z0], side);
+      this.quad([k, foot, z1], [k, foot, z0], [k, y0, z0], [k, y1, z1], side);
     }
     const [za, ya] = outline[0];
     const [zb, yb] = outline[outline.length - 1];
-    this.quad([r, foot, za], [-r, foot, za], [-r, ya, za], [r, ya, za], side);
-    this.quad([-r, foot, zb], [r, foot, zb], [r, yb, zb], [-r, yb, zb], side);
+    this.quad([k, foot, za], [l, foot, za], [l, ya, za], [k, ya, za], side);
+    this.quad([l, foot, zb], [k, foot, zb], [k, yb, zb], [l, yb, zb], side);
     return this;
   }
 

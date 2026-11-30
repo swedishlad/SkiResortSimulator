@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from 'preact/hooks';
 import {
-  BUILDING_ORDER, BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, MAX_MIDWAYS, MONTHS, OPEN, RATINGS, RUN_WIDTHS, SEASON_DAYS, WEEKDAYS,
+  BUILDING_ORDER, BUILDING_TYPES, CABLE_COST, LIFT_ORDER, LIFT_TYPES, MAX_MIDWAYS, MONTHS, OPEN, RATINGS, RUN_WIDTHS, SEASON_DAYS, WEEKDAYS,
 } from '../sim/config';
 import { operatingProfit } from '../sim/days';
 import { dayOfWeek, holiday } from '../sim/economy';
@@ -14,6 +14,7 @@ import { money, randomSeed, shortMoney, type Game, type PanelId } from '../game'
 import { Icon, Stars, TrailMark, WeatherIcon } from './icons';
 import { Inspector, RatingPicker, gains } from './inspector';
 import { FinancePanel, GuestsPanel, HelpPanel, OperationsPanel, TrailsPanel } from './panels';
+import { CableTool, PowerPanel, kw, outages } from './power';
 
 export function App({ game }: { game: Game }) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
@@ -96,7 +97,7 @@ function Hud({ game }: { game: Game }) {
   const s = game.sim.state;
   const panels: Record<Exclude<PanelId, null>, preact.JSX.Element> = {
     finance: <FinancePanel game={game} />, operations: <OperationsPanel game={game} />, guests: <GuestsPanel game={game} />,
-    trails: <TrailsPanel game={game} />, help: <HelpPanel game={game} />,
+    trails: <TrailsPanel game={game} />, power: <PowerPanel game={game} />, help: <HelpPanel game={game} />,
   };
   return (
     <>
@@ -106,7 +107,7 @@ function Hud({ game }: { game: Game }) {
         <Alerts game={game} />
       </div>
       <div class="right">
-        {game.tool.kind === 'run' ? <RunTool game={game} /> : game.tool.kind === 'park' ? <ParkTool game={game} /> : game.tool.kind !== 'none' ? <PlaceTool game={game} />
+        {game.tool.kind === 'run' ? <RunTool game={game} /> : game.tool.kind === 'park' ? <ParkTool game={game} /> : game.tool.kind === 'cable' ? <CableTool game={game} /> : game.tool.kind !== 'none' ? <PlaceTool game={game} />
           : game.selection ? <Inspector game={game} /> : game.panel ? panels[game.panel] : null}
       </div>
       <BuildBar game={game} />
@@ -140,12 +141,16 @@ function TopBar({ game }: { game: Game }) {
   const sim = game.sim;
   const s = sim.state;
   const today = operatingProfit(s.ledger);
+  const live = sim.power.grids.filter((g) => g.hasSource);
+  const draw = live.reduce((a, g) => a + g.demand, 0);
+  const supply = live.reduce((a, g) => a + g.capacity, 0);
+  const dark = outages(game).length;
   const speeds: [number, string][] = [[1, '1×'], [2, '2×'], [4, '4×'], [8, '8×']];
   return (
     <header class="top">
       <div class="brand">
         <b>{s.resortName}</b>
-        <span>Season {s.season}. {dateText(s)}{holiday(s) ? `, ${holiday(s)!.toLowerCase()}` : ''}</span>
+        <span>Season {s.season}. {dateText(s)}{holiday(s) ? `, ${holiday(s)!.toLowerCase()}` : ''}{s.eveningToday ? ', open late' : ''}</span>
       </div>
       <div class="time">
         <b class="clock">{clock(s.minute)}</b>
@@ -175,6 +180,9 @@ function TopBar({ game }: { game: Game }) {
         <button class="stat" onClick={() => game.openPanel('finance')} title="Cash and today's operating result">
           <b class={s.cash < 0 ? 'bad' : ''}>{shortMoney(s.cash)}</b>
           <span>{today >= 0 ? '+' : ''}{shortMoney(today)} today</span>
+        </button>
+        <button class="stat" onClick={() => game.openPanel('power')} title={dark > 0 ? `${dark} without power` : 'Electricity in use and available'}>
+          <b class={dark > 0 || draw > supply * 0.95 ? 'bad' : ''}>{Math.round(draw)}<small>/{kw(supply)}</small></b><span>{dark > 0 ? `${dark} without power` : 'power'}</span>
         </button>
         <button class="stat" onClick={() => game.openPanel('guests')} title="Guests on the mountain">
           <b>{s.guests.length}</b><span>guests</span>
@@ -239,11 +247,25 @@ function BuildBar({ game }: { game: Game }) {
     if (game.tool.kind !== 'none') game.setTool({ kind: 'none' });
     game.notify();
   };
-  const tabs: [Exclude<PanelId, null>, string, string][] = [['finance', 'money', 'Finances'], ['operations', 'gear', 'Operations'], ['guests', 'guests', 'Guests'], ['trails', 'list', 'Trails']];
+  const tabs: [Exclude<PanelId, null>, string, string][] = [['finance', 'money', 'Finances'], ['operations', 'gear', 'Operations'], ['guests', 'guests', 'Guests'], ['trails', 'list', 'Trails'], ['power', 'bolt', 'Power']];
   return (
     <nav class="dock" aria-label="Build and manage">
       {menu && (
+        <div class="shelf-wrap">
+        {menu === 'services' && (
+          <div class="choice shelf-tabs" role="tablist">
+            <button role="tab" aria-selected={game.serviceTab === 'services'} class={game.serviceTab === 'services' ? 'on' : ''} onClick={() => { game.serviceTab = 'services'; game.notify(); }}>Guest services</button>
+            <button role="tab" aria-selected={game.serviceTab === 'power'} class={game.serviceTab === 'power' ? 'on' : ''} onClick={() => { game.serviceTab = 'power'; game.notify(); }}>Electricity</button>
+          </div>
+        )}
         <div class="shelf">
+          {menu === 'services' && game.serviceTab === 'power' && (
+            <button class="card extend" onClick={() => game.startCable()}>
+              <b>Power cable</b>
+              <small>Carries power uphill to lifts, lodges, lights and snow guns.</small>
+              <span class="price">{money(CABLE_COST)} a metre</span>
+            </button>
+          )}
           {menu === 'lifts' && (
             <button class="card extend" onClick={() => game.startExtend(null)}>
               <b>Extend a lift</b>
@@ -259,17 +281,19 @@ function BuildBar({ game }: { game: Game }) {
                 <button key={id} class={`card ${game.tool.kind === 'lift' && game.tool.type === id ? 'on' : ''}`} disabled={locked} onClick={() => game.startLift(id)}>
                   <b>{t.name}</b>
                   <small>{t.blurb}</small>
+                  <small class="draw"><Icon name="bolt" size={11} /> about {kw(t.power)}</small>
                   <span class="price">{locked ? `Needs ${t.minStars} stars` : `${money(t.baseCost)} + ${money(t.costPerUnit)} a metre`}</span>
                 </button>
               );
             })
-            : BUILDING_ORDER.filter((id) => BUILDING_TYPES[id].group === menu).map((id) => {
+            : BUILDING_ORDER.filter((id) => BUILDING_TYPES[id].group === (menu === 'services' ? game.serviceTab : menu)).map((id) => {
               const t = BUILDING_TYPES[id];
               const locked = sim.stars < t.tiers[0].minStars;
               return (
                 <button key={id} class={`card ${game.tool.kind === 'building' && game.tool.type === id ? 'on' : ''}`} disabled={locked} onClick={() => game.startBuilding(id)}>
                   <b>{t.name}</b>
                   <small>{t.blurb} {gains(null, t.tiers[0])}.</small>
+                  {t.tiers[0].power ? <small class="draw"><Icon name="bolt" size={11} /> uses {kw(t.tiers[0].power)}</small> : null}
                   <span class="price">{locked ? `Needs ${t.tiers[0].minStars} stars` : money(t.tiers[0].cost)}</span>
                 </button>
               );
@@ -279,6 +303,7 @@ function BuildBar({ game }: { game: Game }) {
               <b>Base lodge</b><small>Upgrade the lodge you started with.</small><span class="price">Open</span>
             </button>
           )}
+        </div>
         </div>
       )}
       <div class="bar">
@@ -327,11 +352,16 @@ function RunTool({ game }: { game: Game }) {
       </header>
       <div class="panel-body">
         <p>{t.points.length === 0 ? 'Click inside an orange ring at the top of a lift, or on an existing run.' : plan?.endsAt ? `Ends at ${plan.endsAt}.` : 'Click your way downhill to a lift, the lodge or another run.'}</p>
-        <RatingPicker value={rating} suggested={suggested} onPick={(r) => { t.rating = r; game.notify(); }} />
+        <div class="choice" role="radiogroup" aria-label="Kind of run">
+          <button role="radio" aria-checked={!t.wild} class={t.wild ? '' : 'on'} onClick={() => { t.wild = false; t.rating = null; game.refreshRun(); }}>Trail<small>Cut and groomed</small></button>
+          <button role="radio" aria-checked={t.wild} class={t.wild ? 'on' : ''} onClick={() => { t.wild = true; t.rating = null; game.refreshRun(); }}>Off-piste<small>Free, for experts</small></button>
+        </div>
+        {t.wild && <p class="muted small">Nothing is cut: trees stay, and above the treeline it is open bowl. Superb on fresh snow, poor once tracked out, and always riskier. No grooming, lights or snow guns.</p>}
+        <RatingPicker value={rating} suggested={suggested} min={t.wild ? 2 : 0} onPick={(r) => { t.rating = r; game.notify(); }} />
         {rating !== null && <p class="muted small">{RATINGS[rating].name}: attracts {RATINGS[rating].audience.toLowerCase()}.</p>}
         {gap > 0.75 && <p class="callout bad">Much harder than the sign says. Expect injuries.</p>}
         {gap < -0.95 && <p class="callout">Much easier than the sign says. Expect bored guests.</p>}
-        <div class="choice">
+        <div class="choice" style={{ display: t.wild ? 'none' : undefined }}>
           {RUN_WIDTHS.map((w) => <button key={w.label} class={t.width === w.width ? 'on' : ''} onClick={() => { t.width = w.width; game.refreshRun(); }}>{w.label}</button>)}
         </div>
         {plan && (
@@ -346,7 +376,7 @@ function RunTool({ game }: { game: Game }) {
           <button class="btn" disabled={t.points.length === 0} onClick={() => game.undoPoint()}><Icon name="undo" /> Undo</button>
           <button class="btn" onClick={() => game.autoRoute()}><Icon name="route" /> Find a route</button>
         </div>
-        <button class="btn primary wide" disabled={!plan?.ok} onClick={() => game.confirmRun()}>Build run{plan?.ok ? ` for ${money(plan.cost)}` : ''}</button>
+        <button class="btn primary wide" disabled={!plan?.ok} onClick={() => game.confirmRun()}>{t.wild ? 'Open off-piste' : 'Build run'}{plan?.ok && plan.cost > 0 ? ` for ${money(plan.cost)}` : ''}</button>
       </div>
     </section>
   );
@@ -454,12 +484,12 @@ function PlaceTool({ game }: { game: Game }) {
           <>
             <p>{LIFT_TYPES[t.type].blurb}</p>
             <p>{t.base ? 'Now click where it should unload, higher up the mountain.' : 'Click where guests should get on. Close to where runs end works best.'}</p>
-            <p class="muted small">{LIFT_TYPES[t.type].minLength} to {LIFT_TYPES[t.type].maxLength} m long. Runs about {money(LIFT_TYPES[t.type].upkeep)} a day plus crew.</p>
+            <p class="muted small">{LIFT_TYPES[t.type].minLength} to {LIFT_TYPES[t.type].maxLength} m long. Runs about {money(LIFT_TYPES[t.type].upkeep)} a day plus crew, and draws about {kw(LIFT_TYPES[t.type].power)}. Its bottom station needs power.</p>
           </>
         ) : (
           <>
             <p>{BUILDING_TYPES[t.type].blurb}</p>
-            <p class="muted small">{tier ? gains(null, tier) : ''}. Costs {money(tier!.cost)} and about {money(tier!.upkeep * 1.55)} a day. Press R to turn it.</p>
+            <p class="muted small">{tier ? gains(null, tier) : ''}. Costs {money(tier!.cost)} and about {money(tier!.upkeep * 1.55)} a day. {t.kind === 'building' && t.type !== 'tubing' ? 'Press R to turn it.' : 'It faces downhill by itself.'}</p>
           </>
         )}
         <button class="btn" onClick={() => game.setTool({ kind: 'none' })}>Cancel</button>

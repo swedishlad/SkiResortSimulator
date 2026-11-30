@@ -12,6 +12,8 @@ export interface Offer {
   reach: number;
   amenity: number;
   snow: number;
+  /** Fresh off-piste terrain, same units as terrain. */
+  wild: number;
 }
 
 export function offer(sim: Sim): Offer {
@@ -19,6 +21,7 @@ export function offer(sim: Sim): Offer {
   let terrain = 0;
   let snow = 0;
   let length = 0;
+  let wild = 0;
   const ratings = new Set<number>();
   // Only runs that some running lift can deliver people to are on offer.
   const served = new Set<number>();
@@ -26,6 +29,14 @@ export function offer(sim: Sim): Offer {
   for (const run of s.runs) {
     const info = sim.net.runs.get(run.id);
     if (!info?.connected || !served.has(run.id) || !sim.runOpen(run, info)) continue;
+    if (run.wild) {
+      // Only worth the trip when there is something fresh in there.
+      const fresh = smoothstep(3, 18, run.powder);
+      terrain += (info.length / 300) * (0.08 + 0.4 * fresh);
+      wild += (info.length / 300) * fresh;
+      if (fresh > 0.3) ratings.add(run.rating);
+      continue;
+    }
     terrain += info.length / 300;
     length += info.length;
     snow += run.quality * info.length;
@@ -35,11 +46,11 @@ export function offer(sim: Sim): Offer {
   for (const l of s.lifts) if (l.open) top = Math.max(top, sim.net.lifts.get(l.id)!.topY);
   let amenity = 0;
   for (const b of s.buildings) {
-    if (b.type !== 'parking' && b.type !== 'garage') amenity += 0.035 * (b.tier + 1);
+    if (b.type !== 'parking' && b.type !== 'garage' && BUILDING_TYPES[b.type].group !== 'power') amenity += 0.035 * (b.tier + 1);
   }
   for (const l of s.lifts) amenity += LIFT_TYPES[l.type].tier * 0.02;
   return {
-    terrain, ratings,
+    terrain, ratings, wild,
     reach: (top - sim.terrain.baseHeight) / (sim.terrain.maxHeight - sim.terrain.baseHeight),
     amenity: Math.min(1.6, amenity),
     snow: length > 0 ? snow / length / 100 : 0.8,
@@ -93,6 +104,8 @@ export function skillDemand(sim: Sim): { name: string; lo: number; hi: number; w
     let pull = exact ? 1 : near ? 0.42 : 0.1;
     if (i === 0) pull *= (rental ? 1 : 0.6) * (school ? 1.25 : 1);
     if (i === 1) pull *= rental ? 1 : 0.85;
+    // Word of untouched snow travels fast among people who can ski it.
+    if (i >= 2) pull *= 1 + Math.min(0.9, o.wild * 0.4);
     return { ...m, weight: m.weight * pull };
   });
 }
@@ -140,13 +153,13 @@ export function parkingSpaces(sim: Sim): number {
 }
 
 export function hotelBeds(sim: Sim): number {
-  return sim.state.buildings.reduce((a, b) => a + (BUILDING_TYPES[b.type].tiers[b.tier].beds ?? 0), 0);
+  return sim.state.buildings.reduce((a, b) => a + (sim.unpowered.has(`b${b.id}`) ? 0 : BUILDING_TYPES[b.type].tiers[b.tier].beds ?? 0), 0);
 }
 
 export function lessonSlots(sim: Sim): number {
-  return sim.state.buildings.reduce((a, b) => a + (BUILDING_TYPES[b.type].tiers[b.tier].lessons ?? 0), 0);
+  return sim.state.buildings.reduce((a, b) => a + (sim.unpowered.has(`b${b.id}`) ? 0 : BUILDING_TYPES[b.type].tiers[b.tier].lessons ?? 0), 0);
 }
 
 export function rentalSets(sim: Sim): number {
-  return sim.state.buildings.reduce((a, b) => a + (BUILDING_TYPES[b.type].tiers[b.tier].rentals ?? 0), 0);
+  return sim.state.buildings.reduce((a, b) => a + (sim.unpowered.has(`b${b.id}`) ? 0 : BUILDING_TYPES[b.type].tiers[b.tier].rentals ?? 0), 0);
 }

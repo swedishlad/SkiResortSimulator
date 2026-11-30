@@ -44,6 +44,12 @@ export interface Run {
   snowmaking: boolean;
   park: boolean;
   features?: ParkFeature[];
+  /** Floodlights for night skiing. */
+  lights?: boolean;
+  /** Glade or off-piste: never cut, groomed or lit. */
+  wild?: boolean;
+  /** Hours its snow guns ran last night. */
+  gunHours?: number;
   depth: number;
   quality: number;
   powder: number;
@@ -73,10 +79,19 @@ export interface Building {
   turnedAwayToday: number;
   soldToday: number;
   invested: number;
+  /** kWh held, for batteries. */
+  charge?: number;
+}
+
+/** A run of power cable on poles. */
+export interface PowerLine {
+  id: number;
+  points: Vec2[];
+  invested: number;
 }
 
 export type GuestState =
-  | 'walking' | 'queue' | 'riding' | 'skiing' | 'inside' | 'injured' | 'rescued' | 'downloading';
+  | 'walking' | 'queue' | 'riding' | 'skiing' | 'inside' | 'injured' | 'rescued' | 'downloading' | 'tubing';
 
 export type GuestGoal = 'ski' | 'base' | 'home';
 
@@ -85,6 +100,7 @@ export type Arrival =
   | { kind: 'lift'; id: number; at: number }
   | { kind: 'building'; id: number; use: 'food' | 'toilet' | 'rest' | 'ticket' }
   | { kind: 'run'; id: number; s: number }
+  | { kind: 'tubing'; id: number }
   | { kind: 'exit' };
 
 export interface Guest {
@@ -137,6 +153,8 @@ export interface Guest {
   /** Park feature being ridden, and height above the snow. */
   hit?: number;
   air?: number;
+  /** Visitors who came for the tubing hill: slides left. Absent on skiers. */
+  tubes?: number;
 }
 
 export interface Patroller {
@@ -160,9 +178,9 @@ export interface Weather {
 }
 
 export type LedgerKey =
-  | 'tickets' | 'food' | 'rentals' | 'lessons' | 'lodging' | 'parking' | 'bonuses'
+  | 'tickets' | 'food' | 'rentals' | 'lessons' | 'lodging' | 'parking' | 'night' | 'tubing' | 'bonuses'
   | 'wages' | 'lifts' | 'upkeep' | 'grooming' | 'snowmaking' | 'marketing' | 'insurance' | 'interest'
-  | 'claims' | 'construction' | 'repairs';
+  | 'energy' | 'claims' | 'construction' | 'repairs';
 
 export type Ledger = Record<LedgerKey, number>;
 
@@ -229,6 +247,20 @@ export interface GameState {
   maintenance: number;
   wages: number;
   avalancheControl: boolean;
+  /** kW included with the base lodge. */
+  hookup: number;
+  powerLines: PowerLine[];
+  /** kWh delivered today. */
+  energyToday: number;
+  nightSkiing: boolean;
+  nightPrice: number;
+  /** Whether today has an evening session; decided in the afternoon. */
+  eveningToday: boolean;
+  eveningGuests: number;
+  tubingPrice: number;
+  /** Minutes tubers will turn up, sorted. */
+  tubers: number[];
+  tubersToday: number;
   reputation: number;
   safety: number;
   satisfaction: number;

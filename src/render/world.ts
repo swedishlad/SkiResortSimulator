@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BUILDING_TYPES, RATINGS, type BuildingTypeId, type LiftTypeId, type Rating } from '../sim/config';
-import { clamp, dist, lerp, nearestOnPath, smoothstep, type Vec2 } from '../sim/geometry';
+import { clamp, dist, lerp, nearestOnPath, segmentDistance, smoothstep, type Vec2 } from '../sim/geometry';
+import { tubingLine } from '../sim/tubing';
 import { stationsOf, type PathSample } from '../sim/network';
 import type { ParkFeature } from '../sim/park';
 import type { Sim } from '../sim/sim';
@@ -12,11 +13,13 @@ import { cableLine, liftGeometry, LiftViews } from './liftViews';
 import { glow } from './lowpoly';
 import { GroundPaint } from './paint';
 import { ParkViews, featureObject } from './parkViews';
+import { NightLights, PowerViews, cableGlow, cableModel } from './powerViews';
+import { tubingObject } from './tubingView';
 import { Scenery } from './scenery';
 import { buildTerrainMesh, type TerrainMesh } from './terrainMesh';
 
 export type Selection =
-  | { kind: 'lift' | 'run' | 'building' | 'guest'; id: number }
+  | { kind: 'lift' | 'run' | 'building' | 'guest' | 'cable'; id: number }
   | null;
 
 const FLAKES = 2200;
@@ -34,6 +37,9 @@ export class World {
   private buildings!: BuildingViews;
   private actors!: Actors;
   private parks!: ParkViews;
+  private power!: PowerViews;
+  private lamps!: NightLights;
+  private gridTimer = 0;
   private root = new THREE.Group();
   private preview = new THREE.Group();
   private ghostKey = '';
@@ -129,7 +135,10 @@ export class World {
     this.buildings = new BuildingViews(surface);
     this.actors = new Actors(surface, this.lifts);
     this.parks = new ParkViews(surface);
-    this.root.add(this.terrain.group, this.scenery.group, this.lifts.group, this.buildings.group, this.parks.group, this.actors.group);
+    this.power = new PowerViews(surface);
+    this.lamps = new NightLights(surface);
+    this.terrain.uniforms.uLight.value = this.lamps.texture;
+    this.root.add(this.terrain.group, this.scenery.group, this.lifts.group, this.buildings.group, this.parks.group, this.power.group, this.power.overlay, this.lamps.group, this.actors.group);
     this.rig = new CameraRig(surface);
     const b = sim.terrain.base;
     const top = sim.terrain.starterLift.top;
@@ -145,6 +154,9 @@ export class World {
     this.lifts.sync(this.sim);
     this.buildings.sync(this.sim);
     this.parks.sync(this.sim);
+    this.power.sync(this.sim);
+    this.lamps.sync(this.sim);
+    this.gridTimer = 0;
     this.scenery.refresh(this.sim);
     this.paint.update(this.sim);
   }
@@ -161,6 +173,11 @@ export class World {
 
   setSlopeView(on: boolean): void {
     this.terrain.uniforms.uSlope.value = on ? 1 : 0;
+  }
+
+  setPowerView(on: boolean): void {
+    this.power.overlay.visible = on;
+    if (this.sim) this.power.updateOverlay(this.sim);
   }
 
   setEdges(on: boolean): void {
@@ -233,7 +250,7 @@ export class World {
     const hit = new THREE.Vector3();
     let bestRay = Infinity;
     for (const b of sim.state.buildings) {
-      const r = BUILDING_TYPES[b.type].radius;
+      const r = BUILDING_TYPES[b.type].radius * (b.type === 'tubing' ? 0.6 : 1);
       const sphere = new THREE.Sphere(new THREE.Vector3(b.x, this.terrain.surface(b.x, b.z) + r * 0.3, b.z), r * 0.85);
       if (ray.intersectSphere(sphere, hit)) {
         const d = hit.distanceTo(ray.origin);
@@ -265,6 +282,17 @@ export class World {
       }
     }
     if (ground) {
+      let bestCable = 6;
+      for (const line of sim.state.powerLines) {
+        for (let i = 1; i < line.points.length; i++) {
+          const d = segmentDistance(ground, line.points[i - 1], line.points[i]).d;
+          if (d < bestCable) {
+            bestCable = d;
+            best = { kind: 'cable', id: line.id };
+          }
+        }
+      }
+      if (best) return best;
       let bestRun = Infinity;
       for (const r of sim.state.runs) {
         const d = nearestOnPath(ground, sim.net.runs.get(r.id)!.path).d;
@@ -369,7 +397,23 @@ export class World {
     this.preview.add(group);
   }
 
+  /** The cable so far, the ground it would serve, and a pin at each corner. */
+  previewCable(points: readonly Vec2[], valid: boolean): void {
+    this.clearPreview();
+    if (points.length >= 2) {
+      for (const mesh of cableGlow(points, this.terrain.surface, valid ? '#ffc531' : '#e0503f')) this.preview.add(mesh);
+      this.preview.add(new THREE.Mesh(cableModel(points, this.terrain.surface), valid ? this.ok : this.bad));
+    }
+    for (const p of points) this.pin(p, '#f2672a', 2.6);
+  }
+
   previewBuilding(type: BuildingTypeId, p: Vec2, rot: number, valid: boolean): void {
+    if (type === 'tubing' && this.sim) {
+      this.clearPreview();
+      const { dir } = tubingLine(this.sim, p);
+      this.preview.add(tubingObject({ x: p.x, z: p.z, rot: Math.atan2(dir.x, dir.z), tier: 0 }, this.terrain.surface, valid ? this.ok : this.bad));
+      return;
+    }
     const key = `${type}:${valid}`;
     if (this.ghostKey !== key) {
       this.clearPreview();
@@ -403,6 +447,13 @@ export class World {
     if (this.carTimer <= 0) {
       this.carTimer = 0.7;
       this.buildings.updateCars(sim);
+    }
+    this.buildings.spin(sim, dt);
+    this.gridTimer -= dt;
+    if (this.gridTimer <= 0) {
+      this.gridTimer = 0.8;
+      this.lamps.update(sim);
+      this.power.updateOverlay(sim);
     }
     this.updateSelection(sim);
     this.govern(dt);
@@ -460,6 +511,12 @@ export class World {
       if (l) {
         put(this.ring, l.base, 15);
         put(this.ringOuter, l.top, 15);
+      }
+    } else if (sel.kind === 'cable') {
+      const line = sim.state.powerLines.find((l) => l.id === sel.id);
+      if (line) {
+        put(this.ring, line.points[0], 6);
+        put(this.ringOuter, line.points[line.points.length - 1], 6);
       }
     } else {
       const info = sim.net.runs.get(sel.id);
@@ -519,6 +576,7 @@ export class World {
     fog.far = this.fogFar + this.rig.distance;
     glow.color.set('#ffc765').lerp(new THREE.Color('#7fa6c2'), smoothstep(0.2, 0.75, day));
 
+    this.terrain.uniforms.uNight.value = (1 - smoothstep(0.25, 0.95, day)) * 0.95;
     this.snow.material.opacity = Math.min(0.9, this.snowAmount);
     this.snow.visible = this.snowAmount > 0.02;
     if (this.snow.visible) {

@@ -93,7 +93,7 @@ export class Scenery {
     const up = new THREE.Vector3(0, 1, 0);
     const pos = new THREE.Vector3();
     const scale = new THREE.Vector3();
-    const boxes = s.runs.map((r) => {
+    const boxes = s.runs.filter((r) => !r.wild).map((r) => {
       const path = sim.net.runs.get(r.id)!.path;
       const pad = r.width / 2 + 6;
       let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -127,6 +127,9 @@ export class Scenery {
   ): boolean {
     const s = sim.state;
     for (const b of s.buildings) if (dist(b, p) < BUILDING_TYPES[b.type].radius + 4) return true;
+    for (const line of s.powerLines) {
+      for (let i = 1; i < line.points.length; i++) if (segmentDistance(p, line.points[i - 1], line.points[i]).d < 3.2) return true;
+    }
     for (const l of s.lifts) {
       const wide = l.type === 'single' || l.type === 'double' || l.type === 'carpet' ? 7 : 9;
       if (segmentDistance(p, l.base, l.top).d < wide) return true;

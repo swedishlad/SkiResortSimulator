@@ -1,5 +1,6 @@
 import { BUILDING_TYPES } from './config';
 import { clamp, dist, smoothstep } from './geometry';
+import { afterDusk } from './evening';
 import { removeGuest, think } from './guests';
 import type { RunInfo } from './network';
 import type { Sim } from './sim';
@@ -37,6 +38,9 @@ export function rollInjury(
   hazard *= run.width < 18 ? 1.3 : run.width > 28 ? 0.8 : 1;
   hazard *= 1 + 0.9 * smoothstep(26, 14, run.depth);
   if (run.park) hazard *= 1.12;
+  // Trees, stumps and tracked-out crud.
+  if (run.wild) hazard *= 2.1 + 0.9 * (1 - smoothstep(4, 16, run.powder));
+  if (afterDusk(sim)) hazard *= run.lights && !sim.unpowered.has(`r${run.id}`) ? 1.15 : 2.6;
   if (g.lesson) hazard *= 0.55;
   if (sim.rng.next() >= hazard * dt) return false;
   injure(sim, g, run, info);
@@ -191,7 +195,7 @@ export function updateAvalancheHazard(sim: Sim, newSnow: number): void {
   const level = Math.max(-1, ...s.buildings.filter((b) => b.type === 'patrol').map((b) => b.tier));
   for (const run of s.runs) {
     const info = sim.net.runs.get(run.id)!;
-    const p = slidePotential(info);
+    const p = Math.min(1, slidePotential(info) * (run.wild ? 1.35 : 1));
     run.avalancheClosed = false;
     if (p <= 0) {
       run.avalanche = 0;

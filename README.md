@@ -27,6 +27,8 @@ Other commands: `npm test` (rules and terrain), `npm run balance` (a bot plays a
 
 Costs, capacities and prices are in `src/sim/config.ts`. Demand is in `src/sim/economy.ts`.
 
+Electricity is in `src/sim/power.ts`: structures close together share a grid, cables join grids and serve lights and snow guns beside them, and a grid that runs short switches off snow guns, lights, lifts and buildings in that order. Night skiing is in `src/sim/evening.ts`, the tubing hill in `src/sim/tubing.ts`, terrain parks in `src/sim/park.ts`.
+
 ## The mountain
 
 `src/sim/terrain.ts` picks a mountain shape from the seed (lone summit, twin summits, ridge, bowl or shoulder), adds spurs, crags and benches, then runs droplet erosion to cut gullies. Each candidate is checked for a usable first lift line and a fair share of green, blue and black terrain, and rerolled if it falls short.

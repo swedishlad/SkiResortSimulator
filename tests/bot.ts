@@ -6,6 +6,7 @@ import type { BuildingTypeId, LiftTypeId, Rating } from '../src/sim/config';
 import { fairPrice } from '../src/sim/economy';
 import { resolveEvent } from '../src/sim/events';
 import { dist, type Vec2 } from '../src/sim/geometry';
+import { buildingDemand, connect, peakDemand } from '../src/sim/power';
 import type { Sim } from '../src/sim/sim';
 import type { Lift } from '../src/sim/types';
 
@@ -63,7 +64,25 @@ export function botLift(sim: Sim, type: LiftTypeId): boolean {
       }
     }
   }
-  return best ? ok(buildLift(sim, type, best.base, best.top)) : false;
+  if (!best) return false;
+  const built = buildLift(sim, type, best.base, best.top);
+  if ('reason' in built) return false;
+  if (!sim.power.lift.get(built.id)?.hasSource) connect(sim, { kind: 'lift', id: built.id });
+  return true;
+}
+
+/** Keeps everything wired and buys utility power ahead of need. */
+export function botPower(sim: Sim): void {
+  const s = sim.state;
+  for (const l of s.lifts) if (!sim.power.lift.get(l.id)?.hasSource) connect(sim, { kind: 'lift', id: l.id });
+  for (const b of s.buildings) {
+    if (buildingDemand(b) > 0 && !sim.power.building.get(b.id)?.hasSource) connect(sim, { kind: 'building', id: b.id });
+  }
+  const stations = s.buildings.filter((b) => b.type === 'substation');
+  const supply = s.hookup + stations.reduce((a, b) => a + [100, 320, 1000][b.tier], 0);
+  if (peakDemand(sim) < supply * 0.9) return;
+  for (const b of stations) if (upgradePlan(sim, b)?.ok && upgradeBuilding(sim, b).ok) return;
+  botBuilding(sim, 'substation', sim.net.home);
 }
 
 /** A plain, sensible player. Not clever; if it thrives, people will too. */
@@ -75,11 +94,13 @@ export function botMorning(sim: Sim, reserve = 3500): void {
     if (!botRun(sim, s.lifts[0], 0) && !botRun(sim, s.lifts[0], 1)) throw new Error(`no first run on ${s.seed}`);
   }
   s.ticketPrice = Math.round(fairPrice(sim) * 1.02);
+  botPower(sim);
   const home = sim.net.home;
   const count = (t: BuildingTypeId) => s.buildings.filter((b) => b.type === t).length;
   for (const l of s.lifts) if (l.condition < 60 && s.cash > overhaulCost(l) + 1000) overhaulLift(sim, l);
 
   for (let guard = 0; guard < 4; guard++) {
+    if (guard > 0) botPower(sim);
     const budget = s.cash - reserve - s.lifts.length * 600;
     if (budget < 2400) return;
     const last = s.history[s.history.length - 1];

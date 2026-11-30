@@ -5,13 +5,16 @@ import {
   setRunRating, snowmakingCost, upgradeBuilding, upgradeLift, upgradePlan, type Plan,
 } from '../sim/actions';
 import {
-  BUILDING_TYPES, LIFT_TYPES, MAX_MIDWAYS, MIN_DEPTH, PARK_COST, RATINGS, type BuildingTier, type Rating,
+  BUILDING_TYPES, LIFT_TYPES, MAX_MIDWAYS, MIN_DEPTH, PARK_COST, WILD_DEPTH, RATINGS, type BuildingTier, type Rating,
 } from '../sim/config';
 import { skillLabel } from '../sim/guests';
 import { lineLength, liftCapacity } from '../sim/lifts';
 import { guestName } from '../sim/names';
 import { buildingsNear, stationsOf } from '../sim/network';
 import { FEATURES, parkScore } from '../sim/park';
+import { addLights, lightsCost } from '../sim/evening';
+import { buildingDemand, gunsDemand, liftDemand, lightsDemand, sourceKind, sourceOutput } from '../sim/power';
+import { CableCard, PowerNote, kw } from './power';
 import { slidePotential } from '../sim/safety';
 import type { Building, Guest, Lift, Run } from '../sim/types';
 import { money, type Game } from '../game';
@@ -34,6 +37,10 @@ export function Inspector({ game }: { game: Game }) {
   if (sel.kind === 'building') {
     const b = s.buildings.find((x) => x.id === sel.id);
     return b ? <BuildingCard key={b.id} game={game} b={b} /> : null;
+  }
+  if (sel.kind === 'cable') {
+    const line = s.powerLines.find((l) => l.id === sel.id);
+    return line ? <CableCard key={line.id} game={game} line={line} /> : null;
   }
   const g = game.sim.guestById.get(sel.id);
   return g ? <GuestCard key={g.id} game={game} g={g} /> : null;
@@ -92,7 +99,8 @@ function LiftCard({ game, lift }: { game: Game; lift: Lift }) {
   const info = sim.net.lifts.get(lift.id)!;
   const wait = lift.waitCount ? lift.waitSum / lift.waitCount : lift.lastWait;
   const ups = liftUpgrades(sim, lift);
-  const status = lift.broken > 0 ? 'Broken down' : lift.windHold ? 'On wind hold' : !lift.open ? 'Closed' : 'Running';
+  const dark = sim.unpowered.has(`l${lift.id}`);
+  const status = dark ? 'No power' : lift.broken > 0 ? 'Broken down' : lift.windHold ? 'On wind hold' : !lift.open ? 'Closed' : 'Running';
   return (
     <Panel title={type.name} onClose={() => game.select(null)}>
       <NameField value={lift.name} onChange={(v) => { lift.name = v; game.notify(); }} />
@@ -100,6 +108,7 @@ function LiftCard({ game, lift }: { game: Game; lift: Lift }) {
         <span class={status === 'Running' ? 'good' : 'bad'}>{status}</span>
         <Switch on={lift.open} label="Open" onChange={() => { setLiftOpen(sim, lift, !lift.open); game.notify(); }} />
       </div>
+      <PowerNote game={game} target={{ kind: 'lift', id: lift.id }} powered={!dark} need={liftDemand(sim, lift)} />
       <div class="tiles">
         <Tile label="In line" value={String(lineLength(lift))} tone={lineLength(lift) > liftCapacity(lift) * 25 ? 'bad' : undefined} />
         <Tile label="Average wait" value={waitLabel(wait)} tone={wait > 22 ? 'bad' : undefined} />
@@ -111,6 +120,7 @@ function LiftCard({ game, lift }: { game: Game; lift: Lift }) {
         <dt>Midway stations</dt><dd>{info.stations.length - 1} of {MAX_MIDWAYS}</dd>
         {(lift.mids ?? []).map((_, i) => <Fragment key={i}><dt>Waiting at midway {i + 1}</dt><dd>{lift.midQueues?.[i]?.length ?? 0}</dd></Fragment>)}
         <dt>Runs reached</dt><dd>{info.reach.length}</dd>
+        <dt>Power</dt><dd>{kw(liftDemand(sim, lift))}</dd>
         <dt>Wind limit</dt><dd>{type.windLimit} km/h (now {sim.state.weather.wind})</dd>
       </dl>
       <Meter label="Condition" value={lift.condition} />
@@ -140,16 +150,17 @@ function RunCard({ game, run }: { game: Game; run: Run }) {
   const gap = info.difficulty - (run.rating + 0.5);
   const fun = run.enjoyCount ? (run.enjoySum / run.enjoyCount) * 100 : null;
   const status = !info.connected ? 'Not connected' : run.avalancheClosed ? 'Closed by avalanche'
-    : run.depth < MIN_DEPTH ? 'Not enough snow' : run.open ? 'Open' : 'Closed';
+    : run.depth < (run.wild ? WILD_DEPTH : MIN_DEPTH) ? 'Not enough snow' : run.open ? (sim.runOpen(run, info) ? 'Open' : 'Closed after dark') : 'Closed';
+  const kind = run.wild ? (info.path[Math.floor(info.path.length / 3)].y > sim.terrain.treeline ? 'Off-piste bowl' : 'Glade') : 'Run';
   return (
-    <Panel title="Run" onClose={() => game.select(null)}>
+    <Panel title={kind} onClose={() => game.select(null)}>
       <NameField value={run.name} onChange={(v) => { run.name = v; game.notify(); }} />
       <div class="row between">
         <span class={status === 'Open' ? 'good' : 'bad'}>{status}</span>
         <Switch on={run.open} label="Open" onChange={() => { setRunOpen(sim, run, !run.open); game.notify(); }} />
       </div>
-      <RatingPicker value={run.rating} suggested={info.suggested} onPick={(r) => { setRunRating(sim, run, r); game.notify(); }} />
-      {gap > 0.75 && <p class="callout bad">This skis like a {RATINGS[info.suggested].name.toLowerCase()}. Guests who trust the sign will get hurt, and may sue.</p>}
+      <RatingPicker value={run.rating} suggested={Math.min(3, Math.floor(info.difficulty)) as Rating} min={run.wild ? 2 : 0} onPick={(r) => { setRunRating(sim, run, r); game.notify(); }} />
+      {gap > 0.75 && <p class="callout bad">This skis like a {RATINGS[Math.min(3, Math.floor(info.difficulty)) as Rating].name.toLowerCase()}. Guests who trust the sign will get hurt, and may sue.</p>}
       {gap < -0.95 && <p class="callout">This is much easier than its sign. The skiers it attracts will be bored.</p>}
       <div class="tiles">
         <Tile label="Skiing now" value={String(info.skiers)} />
@@ -164,10 +175,14 @@ function RunCard({ game, run }: { game: Game; run: Run }) {
         <dt>Length</dt><dd>{Math.round(info.length)} m, {Math.round(info.vertical)} m drop</dd>
         <dt>Steepness</dt><dd>{Math.round(info.avg)}° average, {Math.round(info.steep)}° at worst</dd>
       </dl>
+      {run.wild && <Meter label="Fresh snow" value={Math.min(100, (run.powder / 18) * 100)} note={run.powder < 2 ? 'Tracked out' : `${Math.round(run.powder)} cm`} />}
+      {run.wild && <p class="muted small">Only experts come, and only for fresh snow. Nothing can be groomed, lit or built here.</p>}
+      {!run.wild && (<>
       <h3>Grooming</h3>
       <Choice options={[{ name: 'Never', sub: 'Keep powder' }, { name: 'If free' }, { name: 'First' }]} value={run.grooming} onPick={(i) => { run.grooming = i as 0 | 1 | 2; game.notify(); }} />
       <div class="row wrap">
         <button class="btn" disabled={run.snowmaking} onClick={() => act(game, addSnowmaking(sim, run), 'Snow guns installed')}>{run.snowmaking ? 'Snow guns installed' : `Snow guns ${money(snowmakingCost(sim, run))}`}</button>
+        <button class="btn" disabled={run.lights} onClick={() => act(game, addLights(sim, run), 'Floodlights installed')}>{run.lights ? `Floodlights, ${kw(lightsDemand(sim, run))}` : `Floodlights ${money(lightsCost(sim, run))}`}</button>
         {!run.park && <button class="btn" onClick={() => act(game, addPark(sim, run), 'Terrain park opened. Now fill it')}>Terrain park {money(PARK_COST)}</button>}
       </div>
       {run.park && (
@@ -177,6 +192,13 @@ function RunCard({ game, run }: { game: Game; run: Run }) {
           <p class="muted small">{parkSummary(run)}</p>
           <button class="btn primary" onClick={() => game.startPark(run.id)}>Add rails, jumps and a half pipe</button>
         </>
+      )}
+      </>)}
+      {(run.lights || run.snowmaking) && (
+        <PowerNote
+          game={game} target={{ kind: 'run', id: run.id }} powered={!sim.unpowered.has(`r${run.id}`) && !sim.unpowered.has(`g${run.id}`)}
+          need={Math.max(run.lights ? lightsDemand(sim, run) : 0, run.snowmaking ? gunsDemand(sim, run) : 0)}
+        />
       )}
       <Demolish game={game} kind="run" id={run.id} refund={0} />
     </Panel>
@@ -190,11 +212,11 @@ function parkSummary(run: Run): string {
   return [...count].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(', ');
 }
 
-export function RatingPicker({ value, suggested, onPick }: { value: Rating | null; suggested: Rating | null; onPick: (r: Rating) => void }) {
+export function RatingPicker({ value, suggested, onPick, min = 0 }: { value: Rating | null; suggested: Rating | null; onPick: (r: Rating) => void; min?: number }) {
   return (
     <div class="ratings" role="radiogroup" aria-label="Difficulty">
       {([0, 1, 2, 3] as Rating[]).map((r) => (
-        <button key={r} role="radio" aria-checked={value === r} class={value === r ? 'on' : ''} onClick={() => onPick(r)} title={RATINGS[r].audience}>
+        <button key={r} role="radio" aria-checked={value === r} class={value === r ? 'on' : ''} disabled={r < min} onClick={() => onPick(r)} title={RATINGS[r].audience}>
           <TrailMark rating={r} size={18} />
           <span>{RATINGS[r].short}</span>
           {suggested === r && <small>skis like</small>}
@@ -225,11 +247,17 @@ function BuildingCard({ game, b }: { game: Game; b: Building }) {
   if (tier.rentals) facts.push(['Rental sets', String(tier.rentals)]);
   if (tier.spaces) facts.push(['Parking for', `${tier.spaces} guests`]);
   if (tier.beds) facts.push(['Beds', String(tier.beds)]);
+  const kind = sourceKind(b);
+  if (kind) facts.push(['Output now', `${kw(sourceOutput(sim, b))} of ${kw(b.type === 'baseLodge' ? s.hookup : tier.supply ?? 0)}`]);
+  if (tier.store) facts.push(['Stored', `${Math.round(b.charge ?? 0)} of ${tier.store} kWh`]);
+  if (tier.lanes) facts.push(['Lanes', String(tier.lanes)], ['Tubing now', String(s.guests.filter((g) => g.state === 'tubing' && g.buildingId === b.id).length)], ['Tubers today', String(s.tubersToday)]);
+  if (buildingDemand(b) > 0) facts.push(['Power', kw(buildingDemand(b))]);
   facts.push(['Running cost', `${money(tier.upkeep * 1.55)} a day`]);
   return (
     <Panel title={tier.name} onClose={() => game.select(null)}>
       <NameField value={b.name} onChange={(v) => { b.name = v; game.notify(); }} />
       <p class="muted">{type.blurb}</p>
+      {(buildingDemand(b) > 0 || kind) && <PowerNote game={game} target={{ kind: 'building', id: b.id }} powered={!sim.unpowered.has(`b${b.id}`)} need={buildingDemand(b)} />}
       {!reachable && <p class="callout bad">Guests cannot reach this. Build it beside a run or near a lift station.</p>}
       {needsAccess || b.type === 'baseLodge' ? (
         <div class="tiles">
@@ -269,12 +297,15 @@ export function gains(a: BuildingTier | null, b: BuildingTier): string {
   add('rental sets', a?.rentals, b.rentals);
   add('guests parked', a?.spaces, b.spaces);
   add('beds', a?.beds, b.beds);
+  add(b.store ? 'kW out' : 'kW', a?.supply, b.supply);
+  add('kWh stored', a?.store, b.store);
+  add('lanes', a?.lanes, b.lanes);
   return out.join(', ');
 }
 
 const STATE_TEXT: Record<Guest['state'], string> = {
   walking: 'Walking', queue: 'Waiting in line', riding: 'Riding up', skiing: 'Skiing', inside: 'Indoors',
-  injured: 'Hurt, waiting for patrol', rescued: 'With patrol', downloading: 'Riding down',
+  injured: 'Hurt, waiting for patrol', rescued: 'With patrol', downloading: 'Riding down', tubing: 'Tubing',
 };
 
 function GuestCard({ game, g }: { game: Game; g: Guest }) {

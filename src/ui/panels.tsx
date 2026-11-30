@@ -1,7 +1,9 @@
 import type { ComponentChildren } from 'preact';
 import { borrow, repay, setLiftOpen, setRunOpen } from '../sim/actions';
-import { LIFT_TYPES, LOAN_RATE, LOAN_STEP, MAINTENANCE, MARKETING, MIN_DEPTH, WAGES } from '../sim/config';
+import { LIFT_TYPES, LOAN_RATE, LOAN_STEP, MAINTENANCE, MARKETING, MIN_DEPTH, WAGES, WILD_DEPTH } from '../sim/config';
 import { dailyCosts, operatingProfit, revenue } from '../sim/days';
+import { eveningDemand, fairNightPrice, litRuns } from '../sim/evening';
+import { fairTubingPrice, tubingDemand } from '../sim/tubing';
 import { demand, fairPrice, hotelBeds, lessonSlots, parkingSpaces, rentalSets } from '../sim/economy';
 import { THOUGHTS, skillLabel, type ThoughtKey } from '../sim/guests';
 import { lineLength } from '../sim/lifts';
@@ -34,6 +36,7 @@ export function Tile({ label, value, tone }: { label: string; value: string; ton
 
 const LABELS: Record<LedgerKey, string> = {
   tickets: 'Lift tickets', food: 'Food', rentals: 'Rentals', lessons: 'Lessons', lodging: 'Hotel rooms', parking: 'Parking',
+  night: 'Evening tickets', tubing: 'Tubing', energy: 'Electricity',
   bonuses: 'Goals and events', wages: 'Wages', lifts: 'Lift operation', upkeep: 'Building and run upkeep', grooming: 'Grooming',
   snowmaking: 'Snowmaking', marketing: 'Marketing', insurance: 'Insurance', interest: 'Loan interest', claims: 'Claims and fines',
   construction: 'Construction', repairs: 'Repairs',
@@ -162,6 +165,20 @@ export function OperationsPanel({ game }: { game: Game }) {
         <Slider label="Lesson" value={s.lessonPrice} min={10} max={110} onInput={(v) => set(() => { s.lessonPrice = v; })} note={`${s.lessonsToday} of ${lessonSlots(sim)} places taken today`} />
       )}
       <Slider label="Parking, per car" value={s.parkingFee} min={0} max={30} onInput={(v) => set(() => { s.parkingFee = v; })} note={`Room for ${parkingSpaces(sim)} driving guests. Nobody likes a parking fee.`} />
+      {s.buildings.some((b) => b.type === 'tubing') && (
+        <Slider label="Tubing" value={s.tubingPrice} min={4} max={45} mark={fairTubingPrice(sim)} onInput={(v) => set(() => { s.tubingPrice = v; })} note={`About ${Math.round(tubingDemand(sim))} tubers a day. ${s.tubersToday} so far today.`} />
+      )}
+      <h3>Night skiing</h3>
+      <label class="check">
+        <input type="checkbox" checked={s.nightSkiing} onChange={() => set(() => { s.nightSkiing = !s.nightSkiing; })} />
+        <span>Stay open until 21:30 on lit runs <small class="muted">Needs floodlights and a cable along at least one run. Decided each day at 15:45</small></span>
+      </label>
+      {litRuns(sim).length > 0 ? (
+        <>
+          <Slider label="Evening ticket" value={s.nightPrice} min={4} max={80} mark={fairNightPrice(sim)} onInput={(v) => set(() => { s.nightPrice = v; })} note={`Worth about ${money(fairNightPrice(sim))} to guests.`} />
+          <p class="estimate">{litRuns(sim).length} {litRuns(sim).length === 1 ? 'run is' : 'runs are'} ready. {s.eveningToday ? `${s.eveningGuests} evening guests so far.` : `Expect about ${Math.round(eveningDemand(sim))} guests tonight.`}</p>
+        </>
+      ) : <p class="muted small">No run has working floodlights yet. Add them from a run's panel.</p>}
       <h3>Marketing</h3>
       <Choice options={MARKETING.map((m) => ({ name: m.name, sub: m.cost ? `${money(m.cost)} a day` : 'Free' }))} value={s.marketing} onPick={(i) => set(() => { s.marketing = i; })} />
       <h3>Staff pay</h3>
@@ -261,7 +278,8 @@ export function TrailsPanel({ game }: { game: Game }) {
                 <Switch on={r.open} label={`${r.name} open`} onChange={() => { setRunOpen(sim, r, !r.open); game.notify(); }} />
                 {!sim.net.runs.get(r.id)!.connected && <small class="bad">no way out</small>}
                 {r.avalancheClosed && <small class="bad">slide</small>}
-                {r.depth < MIN_DEPTH && <small class="bad">thin</small>}
+                {r.depth < (r.wild ? WILD_DEPTH : MIN_DEPTH) && <small class="bad">thin</small>}
+                {sim.unpowered.has(`r${r.id}`) && <small class="bad">dark</small>}
               </td>
             </tr>
           ))}
@@ -284,6 +302,7 @@ export function TrailsPanel({ game }: { game: Game }) {
                 <Switch on={l.open} label={`${l.name} open`} onChange={() => { setLiftOpen(sim, l, !l.open); game.notify(); }} />
                 {l.broken > 0 && <small class="bad">broken</small>}
                 {l.windHold && <small class="bad">wind</small>}
+                {sim.unpowered.has(`l${l.id}`) && <small class="bad">no power</small>}
               </td>
             </tr>
           ))}
@@ -326,7 +345,10 @@ export function HelpPanel({ game }: { game: Game }) {
         <li>Hungry guests and bathroom lines. Build where they ski, not only at the base.</li>
         <li>Slow rescues. Patrol huts high on the mountain cut response times.</li>
         <li>Steep runs after a big storm. Close them, or buy a patrol station to clear slides.</li>
-        <li>Thaws. Snowmaking keeps low runs open.</li>
+        <li>Thaws. Snowmaking keeps low runs open, if it has power.</li>
+        <li>Power. Lifts, lodges, lights and snow guns all need it. Things close together share a grid; anything further needs a cable. Short grids shut down snow guns first, then lights, lifts and buildings.</li>
+        <li>Evenings. Floodlight a run, lay a cable beside it and turn on night skiing in Operations.</li>
+        <li>Powder days. Off-piste runs are free and draw experts after a storm.</li>
         <li>Outgrown lifts. Extend one uphill from the Lifts menu; the old top becomes a midway station to get on and off at.</li>
         <li>Empty parks. Open a terrain park on a run, then fill it with rails, jumps and a half pipe.</li>
       </ul>

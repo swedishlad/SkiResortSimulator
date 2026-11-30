@@ -1,5 +1,6 @@
 import type { Game } from '../game';
 import type { Rating } from '../sim/config';
+import { outages } from './power';
 
 interface Label {
   el: HTMLButtonElement;
@@ -57,6 +58,16 @@ export class Labels {
         el.className = `label lift ${down ? 'closed' : ''}`;
         el.textContent = lift.name;
         el.onclick = () => g.select({ kind: 'lift', id: lift.id });
+      });
+    }
+    for (const o of outages(g)) {
+      const id = `o${o.key}`;
+      alive.add(id);
+      this.put(id, 'out', o.focus.x, surface(o.focus.x, o.focus.z) + 17, o.focus.z, (el) => {
+        el.className = 'label outage';
+        el.title = `${o.text} has no power`;
+        el.innerHTML = '<svg viewBox="0 0 24 24"><path d="M13 2L5 13.5h6L10 22l9-12.5h-6.5z" fill="currentColor"/></svg>';
+        el.onclick = () => g.openPanel('power');
       });
     }
     for (const [id, item] of this.items) {

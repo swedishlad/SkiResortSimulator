@@ -1,4 +1,5 @@
-import { LAST_CHAIR, LIFT_TYPES, MAINTENANCE } from './config';
+import { LIFT_TYPES, MAINTENANCE } from './config';
+import { dayEnd, lastChair } from './evening';
 import type { Vec2 } from './geometry';
 import { leaveQueue } from './guests';
 import type { Sim } from './sim';
@@ -6,7 +7,8 @@ import type { Guest, Lift } from './types';
 
 export function ropeMoves(sim: Sim, lift: Lift): boolean {
   const m = sim.state.minute;
-  return lift.broken <= 0 && !lift.windHold && sim.state.phase === 'day' && m > 8 * 60 && m < 17 * 60 + 50;
+  return lift.broken <= 0 && !lift.windHold && sim.state.phase === 'day' && m > 8 * 60 && m < dayEnd(sim) - 10
+    && !sim.unpowered.has(`l${lift.id}`);
 }
 
 /** Guests carried per second when full. */
@@ -147,7 +149,7 @@ export function stepLifts(sim: Sim, dt: number): void {
       }
     }
     if (!ropeMoves(sim, lift)) {
-      if (lineLength(lift) > 0 && (lift.windHold || lift.broken > 25 || !lift.open)) flushQueue(sim, lift, false);
+      if (lineLength(lift) > 0 && (lift.windHold || lift.broken > 25 || !lift.open || sim.unpowered.has(`l${lift.id}`))) flushQueue(sim, lift, false);
       continue;
     }
 
@@ -179,7 +181,7 @@ export function stepLifts(sim: Sim, dt: number): void {
       sim.alert('bad', `${lift.name} broke down. Emergency repair cost $${cost.toLocaleString('en-US')}`, lift.base);
       sim.refreshRoutes();
     }
-    if (s.minute > LAST_CHAIR && lineLength(lift) > 0) flushQueue(sim, lift, true);
+    if (s.minute > lastChair(sim) && lineLength(lift) > 0) flushQueue(sim, lift, true);
   }
 }
 

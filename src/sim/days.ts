@@ -10,11 +10,13 @@ import { removeGuest, spawnGuest, think } from './guests';
 import { updateWindHold } from './lifts';
 import { rollAvalanches, updateAvalancheHazard } from './safety';
 import { emptyLedger, type Sim } from './sim';
-import { heightFactor, workNight } from './snow';
+import { EVENING_CALL, callEvening, fairNightPrice, litRuns } from './evening';
+import { fairTubingPrice, planTubers } from './tubing';
+import { finishSnowmaking, heightFactor, workNight } from './snow';
 import type { DayRecord, SeasonSummary } from './types';
 import { rollForecast, rollWeather } from './weather';
 
-export const INCOME_KEYS = ['tickets', 'food', 'rentals', 'lessons', 'lodging', 'parking', 'bonuses'] as const;
+export const INCOME_KEYS = ['tickets', 'food', 'rentals', 'lessons', 'lodging', 'parking', 'night', 'tubing', 'bonuses'] as const;
 
 /** Spending that buys assets rather than running the day. */
 const CAPITAL = new Set(['construction']);
@@ -40,6 +42,11 @@ export function openDay(sim: Sim, first = false): void {
     const last = s.forecast[s.forecast.length - 1]?.kind ?? s.weather.kind;
     while (s.forecast.length < 5) s.forecast.push(rollWeather(sim, last, s.day + s.forecast.length + 1));
   }
+  finishSnowmaking(sim);
+  s.eveningToday = false;
+  s.eveningGuests = 0;
+  s.tubersToday = 0;
+  s.energyToday = 0;
   s.guestsToday = 0;
   s.turnedAwayToday = 0;
   s.injuriesToday = 0;
@@ -97,7 +104,16 @@ export function openDay(sim: Sim, first = false): void {
     if (thin.length > 0) sim.alert('warn', `Thin snow on ${thin.map((r) => r.name).join(', ')}`);
   }
   planArrivals(sim);
+  planTubers(sim);
+  if (!first) warnAboutPower(sim);
   if (!first) maybeStartEvent(sim);
+}
+
+function warnAboutPower(sim: Sim): void {
+  const dead = sim.state.lifts.filter((l) => l.open && !sim.power.lift.get(l.id)?.hasSource);
+  if (dead.length > 0) sim.alert('warn', `No cable reaches ${dead.map((l) => l.name).join(', ')}`, dead[0].base);
+  const dark = sim.state.buildings.find((b) => sim.unpowered.has(`b${b.id}`));
+  if (dark) sim.alert('warn', `${dark.name} has no power`, dark);
 }
 
 /** Decides how many guests will come today and when. */
@@ -125,6 +141,11 @@ export function stepDay(sim: Sim, minutes: number): void {
     const t = s.arrivals.shift()!;
     admit(sim, t < 0);
   }
+  while (s.tubers.length > 0 && s.tubers[0] <= s.minute) {
+    s.tubers.shift();
+    admitTuber(sim);
+  }
+  if (s.minute - minutes < EVENING_CALL && s.minute >= EVENING_CALL) callEvening(sim);
   if (Math.floor((s.minute - minutes) / 60) !== Math.floor(s.minute / 60) && s.minute > 9 * 60 && s.minute < 16 * 60) {
     rollAvalanches(sim);
   }
@@ -145,7 +166,12 @@ function admit(sim: Sim, lodger: boolean): void {
   const g = spawnGuest(sim, rng.range(group.lo, group.hi), lodger);
   s.guestsToday++;
   s.totalGuests++;
-  sim.earn('tickets', s.ticketPrice * (s.minute > 12.5 * 60 ? 0.6 : 1));
+  if (s.minute >= 16 * 60) {
+    s.eveningGuests++;
+    sim.earn('night', s.nightPrice);
+    g.leaveAt = clamp(20 * 60 + rng.gauss() * 30, 18.5 * 60, 20 * 60 + 35);
+    g.happy = 62 + clamp((1 - s.nightPrice / Math.max(4, fairNightPrice(sim))) * 22, -16, 9) + rng.gauss() * 4;
+  } else sim.earn('tickets', s.ticketPrice * (s.minute > 12.5 * 60 ? 0.6 : 1));
   if (!lodger && s.parkingFee > 0) {
     s.parkedToday++;
     sim.earn('parking', s.parkingFee / 2.5);
@@ -174,18 +200,41 @@ function admit(sim: Sim, lodger: boolean): void {
   }
 }
 
+function admitTuber(sim: Sim): void {
+  const s = sim.state;
+  const rng = sim.rng;
+  const hills = s.buildings.filter((b) => b.type === 'tubing');
+  if (hills.length === 0) return;
+  const parked = s.guests.reduce((a, g) => a + (g.lodger ? 0 : 1), 0);
+  if (parked >= parkingSpaces(sim)) {
+    s.turnedAwayToday++;
+    return;
+  }
+  const g = spawnGuest(sim, 0.02, false);
+  g.tubes = rng.int(4, 8);
+  g.hunger = rng.range(0.25, 0.6);
+  g.leaveAt = 24 * 60;
+  g.thoughts = [];
+  g.happy = 64 + clamp((1 - s.tubingPrice / fairTubingPrice(sim)) * 22, -16, 8) + rng.gauss() * 4;
+  s.tubersToday++;
+  s.totalGuests++;
+  sim.earn('tubing', s.tubingPrice);
+  if (s.parkingFee > 0) sim.earn('parking', s.parkingFee / 2.5);
+}
+
 // --- Evening -----------------------------------------------------------------------------------
 
 export function dailyCosts(sim: Sim): { wages: number; lifts: number; upkeep: number; insurance: number; interest: number; marketing: number } {
   const s = sim.state;
-  // Office, electricity, snow clearing on the access road.
-  let wages = 120;
+  // Office and snow clearing on the access road.
+  let wages = 60;
   let lifts = 0;
   let upkeep = 0;
   for (const l of s.lifts) {
     const t = LIFT_TYPES[l.type];
     wages += 40 + 28 * t.tier;
-    lifts += t.upkeep * (l.open ? 1 : 0.3);
+    // Power is billed separately.
+    lifts += t.upkeep * 0.8 * (l.open ? 1 : 0.3);
   }
   for (const b of s.buildings) {
     const t = BUILDING_TYPES[b.type].tiers[b.tier];
@@ -194,8 +243,11 @@ export function dailyCosts(sim: Sim): { wages: number; lifts: number; upkeep: nu
   }
   wages += s.patrollers.length * PATROLLER_WAGE;
   // Ticket clerks, cleaners, cooks and lifties scale with the crowd.
-  wages += s.guestsToday * 9;
-  for (const info of sim.net.runs.values()) upkeep += info.length * 0.16;
+  wages += s.guestsToday * 9 + s.tubersToday * 3.5;
+  // A second shift for the evening session.
+  if (s.eveningToday || (s.phase === 'day' && s.nightSkiing && litRuns(sim).length > 0)) wages += 50 + s.lifts.length * 22 + s.patrollers.length * 25;
+  for (const r of s.runs) upkeep += (sim.net.runs.get(r.id)?.length ?? 0) * (r.wild ? 0.03 : 0.16);
+  for (const line of s.powerLines) upkeep += line.points.length;
   return {
     wages: Math.round(wages * WAGES[s.wages].mult),
     lifts: Math.round(lifts * MAINTENANCE[s.maintenance].mult),

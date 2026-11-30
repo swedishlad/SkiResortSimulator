@@ -8,19 +8,22 @@ import {
 import { dist, nearestOnPath, segmentDistance, type Vec2 } from './sim/geometry';
 import { FEATURES, addFeature, planFeature, removeFeature, snapFeature, type FeatureTypeId, type ParkFeature } from './sim/park';
 import { samplePath, stationsOf } from './sim/network';
+import { buildCable, planCable } from './sim/power';
+import { tubingLine } from './sim/tubing';
 import { loadGame, newGame, serialize, type Sim } from './sim/sim';
 import type { Lift } from './sim/types';
 import type { World, Selection } from './render/world';
 
 export type Tool =
   | { kind: 'none' }
-  | { kind: 'run'; points: Vec2[]; rating: Rating | null; width: number }
+  | { kind: 'run'; points: Vec2[]; rating: Rating | null; width: number; wild: boolean }
+  | { kind: 'cable'; points: Vec2[] }
   | { kind: 'lift'; type: LiftTypeId; base: Vec2 | null }
   | { kind: 'extend'; liftId: number | null }
   | { kind: 'park'; runId: number; feature: FeatureTypeId | 'remove'; rot: number }
   | { kind: 'building'; type: BuildingTypeId; rot: number };
 
-export type PanelId = 'finance' | 'operations' | 'guests' | 'trails' | 'help' | null;
+export type PanelId = 'finance' | 'operations' | 'guests' | 'trails' | 'power' | 'help' | null;
 export type BuildMenu = 'lifts' | 'lodging' | 'services' | null;
 
 export interface Tip {
@@ -52,6 +55,8 @@ export class Game {
   selection: Selection = null;
   panel: PanelId = null;
   buildMenu: BuildMenu = null;
+  /** Which half of the services shelf is showing. */
+  serviceTab: 'services' | 'power' = 'services';
   slopeView = false;
   trailMap = false;
   edges = false;
@@ -224,7 +229,14 @@ export class Game {
       this.setSlope(true);
       this.refreshRun();
     } else if (tool.kind === 'none' || tool.kind === 'building') this.setSlope(false);
+    this.syncPowerView();
     this.notify();
+  }
+
+  /** The grid overlay shows whenever it helps. */
+  private syncPowerView(): void {
+    const building = this.tool.kind === 'building' && BUILDING_TYPES[this.tool.type].group === 'power';
+    this.world.setPowerView(this.screen === 'game' && (this.panel === 'power' || this.tool.kind === 'cable' || building));
   }
 
   setSlope(on: boolean): void {
@@ -247,10 +259,52 @@ export class Game {
 
   startRun(): void {
     this.buildMenu = null;
-    this.setTool({ kind: 'run', points: [], rating: null, width: RUN_WIDTHS[1].width });
+    this.setTool({ kind: 'run', points: [], rating: null, width: RUN_WIDTHS[1].width, wild: false });
     // Bring a lift that still needs a run fully into view.
     const bare = this.sim.state.lifts.find((l) => this.sim.net.lifts.get(l.id)!.stations.some((st) => st.runs.length === 0));
     if (bare) this.world.rig.flyTo({ x: (bare.base.x + bare.top.x) / 2, z: (bare.base.z + bare.top.z) / 2 }, Math.max(520, dist(bare.base, bare.top) * 2.1));
+  }
+
+  startCable(): void {
+    this.buildMenu = null;
+    this.panel = null;
+    this.setTool({ kind: 'cable', points: [] });
+  }
+
+  openPowerShelf(): void {
+    this.panel = null;
+    this.serviceTab = 'power';
+    this.buildMenu = 'services';
+    this.syncPowerView();
+    this.notify();
+  }
+
+  private refreshCable(): void {
+    const t = this.tool;
+    if (t.kind !== 'cable') return;
+    const shown = this.hover ? [...t.points, this.hover] : t.points;
+    const plan = shown.length >= 2 ? planCable(this.sim, shown) : null;
+    this.world.previewCable(shown, !plan || plan.ok);
+    if (this.hover && this.tip) {
+      this.tip = plan
+        ? { ...this.tip, lines: [`${Math.round(plan.length)} m, ${money(plan.cost)}`, plan.ok ? (plan.touches.length ? `Joins ${plan.touches.slice(0, 2).join(', ')}` : 'Joins nothing yet') : plan.reason], tone: plan.ok ? 'ok' : 'bad' }
+        : { ...this.tip, lines: ['Start near something with power'], tone: 'info' };
+    }
+    this.notify();
+  }
+
+  confirmCable(): void {
+    const t = this.tool;
+    if (t.kind !== 'cable') return;
+    const result = buildCable(this.sim, t.points);
+    if ('reason' in result) {
+      this.say(result.reason, 'bad');
+      return;
+    }
+    const live = this.sim.power.line.get(result.id)?.hasSource;
+    this.say(live ? 'Cable is live' : 'Cable laid, but it touches no power source yet', live ? 'good' : 'bad');
+    this.setTool({ kind: 'none' });
+    this.select({ kind: 'cable', id: result.id });
   }
 
   startLift(type: LiftTypeId): void {
@@ -375,7 +429,10 @@ export class Game {
   select(sel: Selection): void {
     this.selection = sel;
     this.world.selection = sel;
-    if (sel) this.panel = null;
+    if (sel) {
+      this.panel = null;
+      this.syncPowerView();
+    }
     this.notify();
   }
 
@@ -385,6 +442,7 @@ export class Game {
       this.select(null);
       if (this.tool.kind !== 'none') this.setTool({ kind: 'none' });
     }
+    this.syncPowerView();
     this.notify();
   }
 
@@ -392,10 +450,10 @@ export class Game {
   refreshRun(): void {
     const t = this.tool;
     if (t.kind !== 'run') return;
-    this.runPlan = t.points.length >= 2 ? planRun(this.sim, t.points, t.width) : null;
+    this.runPlan = t.points.length >= 2 ? planRun(this.sim, t.points, t.width, t.wild) : null;
     const finished = this.runPlan?.endsAt && this.runPlan.profile.vertical > 6;
     const shown = this.hover && !finished ? [...t.points, this.hover] : t.points;
-    const live = shown.length >= 2 ? planRun(this.sim, shown, t.width) : null;
+    const live = shown.length >= 2 ? planRun(this.sim, shown, t.width, t.wild) : null;
     const sites = t.points.length === 0 ? this.sim.state.lifts.flatMap(stationsOf) : [];
     this.world.previewRun(live?.profile.path ?? [], t.width, t.points, !!live && (live.ok || live.reason.startsWith('End at')), sites);
     if (this.hover && this.tip) {
@@ -419,6 +477,11 @@ export class Game {
   }
 
   undoPoint(): void {
+    if (this.tool.kind === 'cable') {
+      this.tool.points.pop();
+      this.refreshCable();
+      return;
+    }
     if (this.tool.kind !== 'run') return;
     this.tool.points.pop();
     this.refreshRun();
@@ -434,7 +497,7 @@ export class Game {
       : s.lifts.slice().sort((a, b) => dist(a.top, t.points[0]) - dist(b.top, t.points[0]))[0];
     const line = this.sim.net.lifts.get(lift.id)!;
     const from = (line.stations.find((st) => st.runs.length === 0) ?? line.stations[line.stations.length - 1]).p;
-    const rating = t.rating ?? 0;
+    const rating = t.rating ?? (t.wild ? 2 : 0);
     const starts = t.points.length > 0
       ? [t.points[t.points.length - 1]]
       : [20, -20, 36, -36].map((k) => ({ x: from.x - line.dir.z * k + line.dir.x * 8, z: from.z + line.dir.x * k + line.dir.z * 8 }));
@@ -454,7 +517,7 @@ export class Game {
         const route = suggestRoute(this.sim, start, to, rating);
         if (!route) continue;
         const points = [...t.points.slice(0, -1), ...route];
-        const plan = planRun(this.sim, points, t.width);
+        const plan = planRun(this.sim, points, t.width, t.wild);
         if (!plan.ok && plan.reason !== 'Not enough cash') continue;
         // Prefer routes that match the rating and do not retrace an existing run.
         const overlap = s.runs.some((r) => dist(r.points[1] ?? r.points[0], route[1] ?? route[0]) < 24) ? 2 : 0;
@@ -467,7 +530,7 @@ export class Game {
       return;
     }
     t.points = best.points;
-    if (t.rating === null) t.rating = planRun(this.sim, best.points, t.width).profile.suggested;
+    if (t.rating === null) t.rating = planRun(this.sim, best.points, t.width, t.wild).profile.suggested;
     this.hover = null;
     this.refreshRun();
   }
@@ -476,7 +539,7 @@ export class Game {
     const t = this.tool;
     if (t.kind !== 'run' || !this.runPlan) return;
     const rating = t.rating ?? this.runPlan.profile.suggested;
-    const result = buildRun(this.sim, t.points, rating, t.width);
+    const result = buildRun(this.sim, t.points, rating, t.width, t.wild);
     if ('reason' in result) {
       this.say(result.reason, 'bad');
       return;
@@ -500,6 +563,7 @@ export class Game {
     window.addEventListener('pointercancel', (e) => this.touches.delete(e.pointerId));
     el.addEventListener('dblclick', () => {
       if (this.tool.kind === 'run' && this.runPlan?.ok) this.confirmRun();
+      if (this.tool.kind === 'cable' && this.tool.points.length >= 2) this.confirmCable();
     });
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -582,6 +646,10 @@ export class Game {
       this.refreshRun();
       return;
     }
+    if (t.kind === 'cable') {
+      this.refreshCable();
+      return;
+    }
     if (t.kind === 'park') this.hoverPark(this.hover);
     if (t.kind === 'lift') this.hoverLift(t);
     if (t.kind === 'extend' && t.liftId === null) {
@@ -603,6 +671,7 @@ export class Game {
       const plan = planBuilding(this.sim, t.type, this.hover);
       this.world.previewBuilding(t.type, this.hover, t.rot, plan.ok);
       this.tip.lines = [BUILDING_TYPES[t.type].tiers[0].name, plan.ok ? money(plan.cost) : plan.reason];
+      if (t.type === 'tubing' && plan.ok) this.tip.lines.splice(1, 0, `${Math.round(tubingLine(this.sim, this.hover).drop)} m drop`);
       this.tip.tone = plan.ok ? 'ok' : 'bad';
     }
     this.notify();
@@ -671,6 +740,11 @@ export class Game {
       this.say(`${result.name} is turning. Now give it a run`);
       this.setTool({ kind: 'none' });
       this.select({ kind: 'lift', id: result.id });
+    } else if (t.kind === 'cable') {
+      if (t.points.length > 0 && dist(t.points[t.points.length - 1], p) < 5) return;
+      t.points.push(p);
+      this.hover = null;
+      this.refreshCable();
     } else if (t.kind === 'park') {
       this.clickPark(p);
     } else if (t.kind === 'extend' && t.liftId === null) {
@@ -701,7 +775,7 @@ export class Game {
   /** Steps back one level: undo a placement, then drop the tool, then close what is open. */
   cancel(): void {
     const t = this.tool;
-    if (t.kind === 'run' && t.points.length > 0) this.undoPoint();
+    if ((t.kind === 'run' || t.kind === 'cable') && t.points.length > 0) this.undoPoint();
     else if (t.kind === 'lift' && t.base) {
       t.base = null;
       this.world.clearPreview();
@@ -711,6 +785,7 @@ export class Game {
       this.panel = null;
       this.buildMenu = null;
       this.select(null);
+      this.syncPowerView();
     }
   }
 
@@ -727,6 +802,7 @@ export class Game {
         return;
       case 'enter':
         if (this.tool.kind === 'run' && this.runPlan?.ok) this.confirmRun();
+        if (this.tool.kind === 'cable' && this.tool.points.length >= 2) this.confirmCable();
         return;
       case 'backspace':
         this.undoPoint();

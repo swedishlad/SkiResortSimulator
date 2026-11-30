@@ -31,7 +31,7 @@ export class GroundPaint {
   /** Repaints only if something visible changed. */
   update(sim: Sim, force = false): void {
     const key = sim.state.runs
-      .map((r) => `${r.id}:${r.rating}:${r.width}:${sim.runOpen(r) ? 1 : 0}:${r.park ? 1 : 0}:${Math.round(r.quality / 12)}:${Math.round(Math.min(r.depth, 40) / 6)}`)
+      .map((r) => `${r.id}:${r.rating}:${r.width}:${sim.runOpen(r) ? 1 : 0}:${r.park ? 1 : 0}:${Math.round(r.quality / 12)}:${Math.round(Math.min(r.depth, 40) / 6)}:${Math.round(r.powder / 4)}`)
       .join('|') + this.trailMap;
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
@@ -71,6 +71,11 @@ export class GroundPaint {
       info.path.forEach((p, i) => (i === 0 ? path.moveTo(px(p.x), px(p.z)) : path.lineTo(px(p.x), px(p.z))));
       const color = RATINGS[run.rating].color;
       const w = run.width * SCALE;
+
+      if (run.wild) {
+        this.drawWild(info.path, run.width, color, open, run.powder);
+        continue;
+      }
 
       c.lineCap = 'butt';
       c.strokeStyle = color;
@@ -112,6 +117,52 @@ export class GroundPaint {
       }
     }
   }
+
+  /** Two dashed edges, and ski tracks that multiply as the powder goes. */
+  private drawWild(path: readonly { x: number; z: number; s: number }[], width: number, color: string, open: boolean, powder: number): void {
+    const c = this.ctx;
+    c.lineCap = 'butt';
+    c.strokeStyle = color;
+    c.globalAlpha = open ? 0.85 : 0.3;
+    c.lineWidth = 1.3 * SCALE;
+    c.setLineDash([5 * SCALE, 6 * SCALE]);
+    for (const k of [-1, 1]) c.stroke(edgeOf(path, (width / 2) * k));
+    c.setLineDash([]);
+    const tracks = Math.round(9 * clamp(1 - powder / 18, 0, 1));
+    c.strokeStyle = '#a9bed3';
+    c.globalAlpha = 0.5;
+    c.lineWidth = 0.7 * SCALE;
+    for (let t = 0; t < tracks; t++) {
+      const off = ((t * 37) % 100) / 100 - 0.5;
+      const line = new Path2D();
+      path.forEach((p, i) => {
+        const a = path[Math.max(0, i - 1)];
+        const b = path[Math.min(path.length - 1, i + 1)];
+        const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        const sway = off * width * 0.8 + Math.sin(i * 0.9 + t * 2) * 2.2;
+        const x = px(p.x - ((b.z - a.z) / len) * sway);
+        const z = px(p.z + ((b.x - a.x) / len) * sway);
+        if (i === 0) line.moveTo(x, z);
+        else line.lineTo(x, z);
+      });
+      c.stroke(line);
+    }
+    c.globalAlpha = 1;
+  }
+}
+
+function edgeOf(path: readonly { x: number; z: number }[], off: number): Path2D {
+  const out = new Path2D();
+  path.forEach((p, i) => {
+    const a = path[Math.max(0, i - 1)];
+    const b = path[Math.min(path.length - 1, i + 1)];
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    const x = px(p.x - ((b.z - a.z) / len) * off);
+    const z = px(p.z + ((b.x - a.x) / len) * off);
+    if (i === 0) out.moveTo(x, z);
+    else out.lineTo(x, z);
+  });
+  return out;
 }
 
 function surfaceColor(quality: number, depth: number): string {

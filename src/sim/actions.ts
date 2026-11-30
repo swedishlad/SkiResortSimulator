@@ -1,13 +1,15 @@
 import {
-  BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, LOAN_STEP, MAX_MIDWAYS, PARK_COST, RUN_COST_PER_AREA, SNOWMAKING_COST_PER_UNIT,
+  BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, LOAN_STEP, MAX_MIDWAYS, PARK_COST, WILD_WIDTH, RUN_COST_PER_AREA, SNOWMAKING_COST_PER_UNIT,
   type BuildingTypeId, type LiftTypeId, type Rating,
 } from './config';
 import { planArrivals } from './days';
 import { clamp, dist, nearestOnPath, segmentDistance, type Vec2 } from './geometry';
 import { liftName, runName } from './names';
-import { findEnd, findStart, profilePath, stationsOf, type PathProfile } from './network';
+import { findEnd, findStart, profilePath, stationsOf, wildDifficulty, type PathProfile } from './network';
+import { planTubers, tubingLine } from './tubing';
 import { checkObjectives } from './objectives';
 import { newRunDepth, type Sim } from './sim';
+import { wildQuality } from './snow';
 import { inBounds, slopeAt } from './terrain';
 import type { Building, Lift, Run } from './types';
 
@@ -55,9 +57,13 @@ export function runEndAt(sim: Sim, p: Vec2): string | null {
   return null;
 }
 
-export function planRun(sim: Sim, points: readonly Vec2[], width: number): RunPlan {
+export function planRun(sim: Sim, points: readonly Vec2[], width: number, wild = false): RunPlan {
   const profile = profilePath(sim.terrain, points.length >= 2 ? points : [points[0], { x: points[0].x + 1, z: points[0].z }]);
-  const cost = Math.round((profile.length * width * RUN_COST_PER_AREA * (1 + Math.max(0, profile.steep) / 70) + 250) / 10) * 10;
+  if (wild) {
+    profile.difficulty = wildDifficulty(profile.difficulty);
+    profile.suggested = Math.min(3, Math.floor(profile.difficulty)) as Rating;
+  }
+  const cost = wild ? 0 : Math.round((profile.length * width * RUN_COST_PER_AREA * (1 + Math.max(0, profile.steep) / 70) + 250) / 10) * 10;
   const startsAt = runStartAt(sim, points[0]);
   const endsAt = points.length >= 2 ? runEndAt(sim, points[points.length - 1]) : null;
   const result = (p: Plan): RunPlan => ({ ...p, profile, startsAt, endsAt });
@@ -66,6 +72,7 @@ export function planRun(sim: Sim, points: readonly Vec2[], width: number): RunPl
   if (points.some((p) => !inBounds(p))) return result(no('Too close to the edge of the map', cost));
   if (profile.vertical < 6) return result(no('A run has to go downhill', cost));
   if (profile.climb > Math.max(7, profile.vertical * 0.12)) return result(no('Too much uphill', cost));
+  if (wild && profile.steep < 11) return result(no('Too flat: powder skiers need a pitch', cost));
   if (profile.steep > 50) return result(no('Too steep to ski', cost));
   for (const b of sim.state.buildings) {
     if (nearestOnPath(b, profile.path).d < BUILDING_TYPES[b.type].radius + width * 0.3) {
@@ -77,18 +84,28 @@ export function planRun(sim: Sim, points: readonly Vec2[], width: number): RunPl
   return result(afford(sim, cost));
 }
 
-export function buildRun(sim: Sim, points: readonly Vec2[], rating: Rating, width: number): Run | Plan {
-  const plan = planRun(sim, points, width);
+export function buildRun(sim: Sim, points: readonly Vec2[], rating: Rating, width: number, wild = false): Run | Plan {
+  if (wild) {
+    width = WILD_WIDTH;
+    rating = Math.max(2, rating) as Rating;
+  }
+  const plan = planRun(sim, points, width, wild);
   if (!plan.ok) return plan;
   const s = sim.state;
   sim.spend('construction', plan.cost);
   const run: Run = {
     id: sim.nextId(), name: runName(rating, new Set(s.runs.map((r) => r.name)), sim.rng), rating, width,
-    points: points.map((p) => ({ x: p.x, z: p.z })), open: true, grooming: rating <= 1 ? 2 : rating === 2 ? 1 : 0,
+    points: points.map((p) => ({ x: p.x, z: p.z })), open: true, grooming: wild ? 0 : rating <= 1 ? 2 : rating === 2 ? 1 : 0,
     snowmaking: false, park: false, depth: newRunDepth(sim, points), quality: 92, powder: 0, avalanche: 0,
     avalancheClosed: false, groomedLastNight: false, descentsToday: 0, descentsTotal: 0, injuriesToday: 0,
     injuriesTotal: 0, enjoySum: 0, enjoyCount: 0, invested: plan.cost,
   };
+  if (wild) {
+    run.wild = true;
+    // Nobody has been in there yet.
+    run.powder = 14;
+    run.quality = wildQuality(run.powder);
+  }
   s.runs.push(run);
   sim.rebuild();
   // The very first run opens the resort; the day's guests have not been planned yet.
@@ -98,7 +115,7 @@ export function buildRun(sim: Sim, points: readonly Vec2[], rating: Rating, widt
 }
 
 export function setRunRating(sim: Sim, run: Run, rating: Rating): void {
-  run.rating = rating;
+  run.rating = run.wild ? (Math.max(2, rating) as Rating) : rating;
   sim.refreshRoutes();
   sim.emit('layout');
 }
@@ -118,11 +135,12 @@ export function addSnowmaking(sim: Sim, run: Run): Plan {
   sim.spend('construction', plan.cost);
   run.snowmaking = true;
   run.invested += plan.cost;
-  sim.emit('layout');
+  sim.rebuild();
   return plan;
 }
 
 export function addPark(sim: Sim, run: Run): Plan {
+  if (run.wild) return no('Off-piste runs stay wild', PARK_COST);
   const plan = afford(sim, PARK_COST);
   if (!plan.ok || run.park) return plan;
   sim.spend('construction', plan.cost);
@@ -304,7 +322,11 @@ export function planBuilding(sim: Sim, type: BuildingTypeId, p: Vec2): Plan {
   if (sim.stars < tier.minStars) return no(`Needs ${tier.minStars} stars`, tier.cost);
   if (!inBounds(p, 30)) return no('Too close to the edge of the map', tier.cost);
   if (t.valley && dist(p, sim.net.home) > 330) return no('Has to be near the base lodge', tier.cost);
-  if (slopeAt(sim.terrain, p.x, p.z, t.radius * 0.8) > t.maxSlope) return no('Ground is too steep', tier.cost);
+  if (type === 'tubing') {
+    const { drop } = tubingLine(sim, p);
+    if (drop < 6) return no('Too flat for tubing', tier.cost);
+    if (drop > 25) return no('Too steep for tubing', tier.cost);
+  } else if (slopeAt(sim.terrain, p.x, p.z, t.radius * 0.8) > t.maxSlope) return no('Ground is too steep', tier.cost);
   for (const b of sim.state.buildings) {
     if (dist(b, p) < BUILDING_TYPES[b.type].radius + t.radius) return no(`Too close to ${b.name}`, tier.cost);
   }
@@ -333,8 +355,14 @@ export function buildBuilding(sim: Sim, type: BuildingTypeId, p: Vec2, rot: numb
     id: sim.nextId(), type, name: count === 0 ? t.name : `${t.name} ${count + 1}`, tier: 0, x: p.x, z: p.z, rot,
     seated: 0, inStalls: 0, visitsToday: 0, turnedAwayToday: 0, soldToday: 0, invested: plan.cost,
   };
+  if (type === 'tubing') {
+    const { dir } = tubingLine(sim, p);
+    b.rot = Math.atan2(dir.x, dir.z);
+  }
+  if (type === 'battery') b.charge = 0;
   sim.state.buildings.push(b);
   sim.rebuild();
+  if (type === 'tubing' && sim.state.phase === 'day' && sim.state.minute < 13 * 60) planTubers(sim);
   checkObjectives(sim);
   return b;
 }
@@ -364,9 +392,14 @@ export function salvage(invested: number): number {
   return Math.round((invested * 0.3) / 10) * 10;
 }
 
-export function demolish(sim: Sim, kind: 'lift' | 'run' | 'building', id: number): boolean {
+export function demolish(sim: Sim, kind: 'lift' | 'run' | 'building' | 'cable', id: number): boolean {
   const s = sim.state;
-  if (kind === 'lift') {
+  if (kind === 'cable') {
+    const i = s.powerLines.findIndex((l) => l.id === id);
+    if (i < 0) return false;
+    sim.earn('construction', salvage(s.powerLines[i].invested));
+    s.powerLines.splice(i, 1);
+  } else if (kind === 'lift') {
     const i = s.lifts.findIndex((l) => l.id === id);
     if (i < 0) return false;
     sim.earn('construction', salvage(s.lifts[i].invested));

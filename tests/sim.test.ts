@@ -7,6 +7,7 @@ import { demand, fairPrice } from '../src/sim/economy';
 import { dist, type Vec2 } from '../src/sim/geometry';
 import { difficultyFromDegrees } from '../src/sim/network';
 import { loadGame, newGame, serialize, type Sim } from '../src/sim/sim';
+import { connect } from '../src/sim/power';
 import { workNight } from '../src/sim/snow';
 import { botBuilding, botRun, playDays } from './bot';
 
@@ -26,6 +27,8 @@ function liftAbove(sim: Sim, at: Vec2, length: number): void {
     if (planLift(sim, 'double', at, top).ok) buildLift(sim, 'double', at, top);
   }
   expect(sim.state.lifts).toHaveLength(want);
+  const lift = sim.state.lifts[want - 1];
+  if (!sim.power.lift.get(lift.id)?.hasSource) expect(connect(sim, { kind: 'lift', id: lift.id }).ok).toBe(true);
 }
 
 describe('starting out', () => {

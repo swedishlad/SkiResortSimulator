@@ -7,7 +7,8 @@ import { catCount } from '../sim/snow';
 import type { Building } from '../sim/types';
 import type { LiftViews } from './liftViews';
 import { glow, solid } from './lowpoly';
-import { buildingModel, carModel, parkingSpots, personModel, snowcatModel, snowmobileModel } from './models';
+import { tubeModel, tubingObject } from './tubingView';
+import { buildingModel, rotorModel, carModel, parkingSpots, personModel, snowcatModel, snowmobileModel } from './models';
 
 const JACKETS = ['#d8402f', '#2176c7', '#f2c53a', '#2f9e5b', '#f2672a', '#7a4fb0', '#1fa3a3', '#d95f9c'].map((c) => new THREE.Color(c));
 const CAR_COLORS = ['#c9352b', '#e8e6e0', '#33506b', '#5c6670', '#2f6b57', '#d9a441'].map((c) => new THREE.Color(c));
@@ -42,9 +43,11 @@ export class BuildingViews {
       const old = this.views.get(b.id);
       if (old?.key === key) continue;
       if (old) this.group.remove(old.group);
-      const group = buildingGroup(b.type, b.tier);
-      group.position.set(b.x, this.ground(b.x, b.z, BUILDING_TYPES[b.type].radius), b.z);
-      group.rotation.y = b.rot;
+      const group = b.type === 'tubing' ? tubingObject(b, this.surface) : buildingGroup(b.type, b.tier);
+      if (b.type !== 'tubing') {
+        group.position.set(b.x, this.ground(b.x, b.z, BUILDING_TYPES[b.type].radius), b.z);
+        group.rotation.y = b.rot;
+      }
       this.group.add(group);
       this.views.set(b.id, { key, group });
     }
@@ -53,6 +56,16 @@ export class BuildingViews {
         this.group.remove(v.group);
         this.views.delete(id);
       }
+    }
+  }
+
+  /** Turbines turn with the wind. */
+  spin(sim: Sim, dt: number): void {
+    const wind = sim.state.weather.wind;
+    const speed = wind > 100 ? 0 : Math.min(3.4, wind * 0.07);
+    for (const v of this.views.values()) {
+      const rotor = v.group.getObjectByName('rotor');
+      if (rotor) rotor.rotation.z += speed * dt;
     }
   }
 
@@ -103,6 +116,13 @@ export function buildingGroup(type: Building['type'], tier: number, material: TH
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   group.add(mesh);
+  if (type === 'windTurbine') {
+    const rotor = new THREE.Mesh(rotorModel(tier), material);
+    rotor.name = 'rotor';
+    rotor.position.set(0, tier === 0 ? 30 : 42, 2.6);
+    rotor.castShadow = true;
+    group.add(rotor);
+  }
   const windows = model.buildGlow();
   if (windows) group.add(new THREE.Mesh(windows, glow));
   return group;
@@ -115,6 +135,8 @@ export class Actors {
   private rest: THREE.InstancedMesh;
   private sleds: THREE.InstancedMesh;
   private cats: THREE.InstancedMesh;
+  private tubes: THREE.InstancedMesh;
+  private skis: THREE.InstancedMesh;
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private tilt = new THREE.Quaternion();
@@ -131,7 +153,9 @@ export class Actors {
     this.rest = new THREE.InstancedMesh(person.rest, solid, MAX_PEOPLE);
     this.sleds = new THREE.InstancedMesh(snowmobileModel(), solid, 64);
     this.cats = new THREE.InstancedMesh(snowcatModel(), solid, 24);
-    for (const mesh of [this.jacket, this.rest, this.sleds, this.cats]) {
+    this.tubes = new THREE.InstancedMesh(tubeModel(), new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 400);
+    this.skis = new THREE.InstancedMesh(person.skis, solid, MAX_PEOPLE);
+    for (const mesh of [this.jacket, this.rest, this.skis, this.sleds, this.cats, this.tubes]) {
       mesh.frustumCulled = false;
       mesh.count = 0;
       this.group.add(mesh);
@@ -143,6 +167,8 @@ export class Actors {
 
   update(sim: Sim, selected: number, dt: number): void {
     let n = 0;
+    let t = 0;
+    let shod = 0;
     for (const g of sim.state.guests) {
       if (n >= MAX_PEOPLE) break;
       if (g.state === 'inside' || g.state === 'rescued') continue;
@@ -169,6 +195,18 @@ export class Actors {
       } else {
         y = this.surface(x, z) + (g.state === 'skiing' ? g.air ?? 0 : 0);
         if (g.state === 'injured') lean = Math.PI / 2;
+        if (g.state === 'tubing') {
+          y += 0.5;
+          if (t < 400 && g.seat >= 0) {
+            this.q.setFromAxisAngle(this.up, g.s * 7);
+            this.m.compose(this.pos.set(x, y, z), this.q, this.scale.setScalar(1.5));
+            this.tubes.setMatrixAt(t, this.m);
+            this.tubes.setColorAt(t, JACKETS[(g.jacket + 3) % JACKETS.length]);
+            t++;
+            // Sitting down in the ring.
+            y -= 0.6;
+          }
+        }
       }
       g.y = y;
       const size = PERSON_SCALE * (g.id === selected ? 1.35 : 1);
@@ -177,11 +215,17 @@ export class Actors {
       this.m.compose(this.pos.set(x, y + (lean ? 0.8 : 0), z), this.q, this.scale.setScalar(size));
       this.jacket.setMatrixAt(n, this.m);
       this.rest.setMatrixAt(n, this.m);
+      if (g.tubes === undefined) this.skis.setMatrixAt(shod++, this.m);
       this.jacket.setColorAt(n, JACKETS[g.jacket % JACKETS.length]);
       n++;
     }
+    this.tubes.count = t;
+    this.tubes.instanceMatrix.needsUpdate = true;
+    if (this.tubes.instanceColor) this.tubes.instanceColor.needsUpdate = true;
     this.jacket.count = n;
     this.rest.count = n;
+    this.skis.count = shod;
+    this.skis.instanceMatrix.needsUpdate = true;
     this.jacket.instanceMatrix.needsUpdate = true;
     this.rest.instanceMatrix.needsUpdate = true;
     if (this.jacket.instanceColor) this.jacket.instanceColor.needsUpdate = true;

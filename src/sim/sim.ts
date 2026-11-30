@@ -1,7 +1,9 @@
 import {
-  BUILDING_TYPES, DAY_END, DAY_START, HOUR_SECONDS, LIFT_TYPES, MIN_DEPTH, NIGHT_SECONDS, START_CASH,
+  BUILDING_TYPES, DAY_START, HOOKUP_KW, HOUR_SECONDS, LIFT_TYPES, MIN_DEPTH, NIGHT_SECONDS, START_CASH, WILD_DEPTH,
 } from './config';
 import { closeDay, openDay, stepDay } from './days';
+import { afterDusk, dayEnd, litRuns } from './evening';
+import { buildPowerMap, emptyPower, runPower, wireOldResort, type PowerMap } from './power';
 import { heightFactor, stepSnow } from './snow';
 import { stepGuests, rehomeLostGuests } from './guests';
 import { stepLifts } from './lifts';
@@ -17,8 +19,8 @@ import type { Vec2 } from './geometry';
 
 export const SAVE_VERSION = 1;
 export const LEDGER_KEYS: LedgerKey[] = [
-  'tickets', 'food', 'rentals', 'lessons', 'lodging', 'parking', 'bonuses',
-  'wages', 'lifts', 'upkeep', 'grooming', 'snowmaking', 'marketing', 'insurance', 'interest', 'claims',
+  'tickets', 'night', 'food', 'rentals', 'lessons', 'lodging', 'parking', 'tubing', 'bonuses',
+  'wages', 'lifts', 'upkeep', 'grooming', 'snowmaking', 'marketing', 'energy', 'insurance', 'interest', 'claims',
   'construction', 'repairs',
 ];
 
@@ -41,6 +43,10 @@ export class Sim {
   liftAppeal = new Map<number, number[][]>();
   appealTimer = 0;
   private listeners = new Map<SimEvent, Set<() => void>>();
+  power: PowerMap = emptyPower();
+  /** Keys of things without power: b building, l lift, r run lights, g snow guns. */
+  unpowered = new Set<string>();
+  private powerMinutes = 0;
   private objectiveTimer = 0;
 
   constructor(state: GameState, terrain: Terrain) {
@@ -50,6 +56,10 @@ export class Sim {
     for (const g of state.guests) this.guestById.set(g.id, g);
     this.rebuild();
     for (const run of state.runs) furnishOldPark(this, run);
+    if (state.hookup === 0) {
+      state.hookup = HOOKUP_KW;
+      wireOldResort(this);
+    }
   }
 
   on(event: SimEvent, fn: () => void): () => void {
@@ -76,6 +86,8 @@ export class Sim {
     this.runById = new Map(this.state.runs.map((r) => [r.id, r]));
     this.net = buildNetwork(this.state, this.terrain);
     this.appealTimer = 0;
+    this.power = buildPowerMap(this);
+    runPower(this, 0);
     syncPatrollers(this);
     rehomeLostGuests(this);
     this.emit('layout');
@@ -89,11 +101,33 @@ export class Sim {
   }
 
   runOpen(run: Run, info: RunInfo | undefined = this.net.runs.get(run.id)): boolean {
-    return run.open && !run.avalancheClosed && run.depth >= MIN_DEPTH && !!info?.connected;
+    if (afterDusk(this) && (!run.lights || this.unpowered.has(`r${run.id}`))) return false;
+    return run.open && !run.avalancheClosed && run.depth >= (run.wild ? WILD_DEPTH : MIN_DEPTH) && !!info?.connected;
   }
 
   liftRunning(lift: Lift): boolean {
-    return lift.open && lift.broken <= 0 && !lift.windHold;
+    return lift.open && lift.broken <= 0 && !lift.windHold && !this.unpowered.has(`l${lift.id}`);
+  }
+
+  /** Whether a lift's motor should be drawing power now. */
+  liftWanted(lift: Lift): boolean {
+    const s = this.state;
+    if (!lift.open || lift.broken > 0 || lift.windHold || s.phase !== 'day') return false;
+    if (s.minute < 8 * 60 || s.minute > dayEnd(this) - 10) return false;
+    if (!afterDusk(this) || lift.queue.length > 0) return true;
+    // In the evening only lifts with something lit to ski keep turning, or ones with people still on them.
+    const lit = new Set(litRuns(this).map((r) => r.id));
+    return this.net.lifts.get(lift.id)!.reach.some((id) => lit.has(id)) || s.guests.some((g) => g.liftId === lift.id && (g.state === 'riding' || g.state === 'downloading'));
+  }
+
+  lightsWanted(run: Run): boolean {
+    const s = this.state;
+    return s.eveningToday && s.phase === 'day' && s.minute >= 16 * 60 && run.open;
+  }
+
+  gunsWanted(run: Run): boolean {
+    const s = this.state;
+    return s.phase === 'night' && run.depth < 85 && (s.weather.temp <= -2 || (s.forecast[0]?.temp ?? 0) <= -2);
   }
 
   get stars(): number {
@@ -150,12 +184,20 @@ export class Sim {
     this.state.rngState = this.rng.state;
   }
 
+  private stepPower(minutes: number): void {
+    this.powerMinutes += minutes;
+    if (this.powerMinutes < 2.5) return;
+    runPower(this, this.powerMinutes / 60);
+    this.powerMinutes = 0;
+  }
+
   private tick(dt: number): void {
     const s = this.state;
     if (s.phase === 'day') {
       const minutes = (dt / HOUR_SECONDS) * 60;
       s.minute += minutes;
       stepDay(this, minutes);
+      this.stepPower(minutes);
       stepSnow(this, minutes / 60);
       stepLifts(this, dt);
       stepGuests(this, dt);
@@ -165,14 +207,17 @@ export class Sim {
         this.objectiveTimer = 1;
         checkObjectives(this);
       }
-      if (s.minute >= DAY_END) {
+      const end = dayEnd(this);
+      if (s.minute >= end) {
         closeDay(this);
         s.phase = 'night';
-        s.minute = DAY_END;
+        s.minute = end;
         this.emit('dayEnd');
       }
     } else {
-      s.minute += (dt / NIGHT_SECONDS) * (24 * 60 - DAY_END + DAY_START);
+      const minutes = (dt / NIGHT_SECONDS) * (24 * 60 - dayEnd(this) + DAY_START);
+      s.minute += minutes;
+      this.stepPower(minutes);
       if (s.minute >= 24 * 60 + DAY_START) {
         s.minute = DAY_START;
         s.phase = 'day';
@@ -210,6 +255,16 @@ export function newGame(seed: string, resortName?: string): Sim {
     maintenance: 1,
     wages: 1,
     avalancheControl: true,
+    hookup: HOOKUP_KW,
+    powerLines: [],
+    energyToday: 0,
+    nightSkiing: false,
+    nightPrice: 16,
+    eveningToday: false,
+    eveningGuests: 0,
+    tubingPrice: 16,
+    tubers: [],
+    tubersToday: 0,
     reputation: 40,
     safety: 85,
     satisfaction: 60,
@@ -273,7 +328,23 @@ export function serialize(sim: Sim): string {
 export function loadGame(json: string): Sim {
   const state = JSON.parse(json) as GameState;
   if (state.version !== SAVE_VERSION) throw new Error(`Save version ${state.version} is not supported`);
+  upgradeState(state);
   return new Sim(state, generateTerrain(state.seed));
+}
+
+/** Fills in whatever did not exist when a save was made. */
+function upgradeState(state: GameState): void {
+  const fresh: Partial<GameState> = {
+    // Zero marks a resort from before electricity; the Sim wires it up once its layout is known.
+    hookup: 0, powerLines: [], energyToday: 0, nightSkiing: false, nightPrice: 16, eveningToday: false, eveningGuests: 0,
+    tubingPrice: 16, tubers: [], tubersToday: 0,
+  };
+  for (const [k, v] of Object.entries(fresh)) {
+    const all = state as unknown as Record<string, unknown>;
+    if (all[k] === undefined) all[k] = v;
+  }
+  state.ledger = { ...emptyLedger(), ...state.ledger };
+  for (const d of state.history) d.ledger = { ...emptyLedger(), ...d.ledger };
 }
 
 export function newRunDepth(sim: Sim, points: readonly Vec2[]): number {
