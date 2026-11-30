@@ -1,0 +1,324 @@
+import {
+  BUILDING_RANGE, END_SNAP, JUNCTION_SNAP, LIFT_TYPES, RATING_LIMITS, RUN_STOP_RANGE, START_SNAP, WALK_RANGE,
+  type Rating,
+} from './config';
+import { clamp, dist, nearestOnPath, smoothPath, type Vec2 } from './geometry';
+import { heightAt, type Terrain } from './terrain';
+import type { Building, GameState, Lift, Run } from './types';
+
+export const PATH_STEP = 6;
+
+export interface PathSample extends Vec2 {
+  y: number;
+  s: number;
+  /** Degrees; positive is downhill. */
+  grade: number;
+}
+
+export interface PathProfile {
+  path: PathSample[];
+  length: number;
+  vertical: number;
+  avg: number;
+  steep: number;
+  climb: number;
+  /** Continuous difficulty: 0-1 green, 1-2 blue, 2-3 black, 3-4 double black. */
+  difficulty: number;
+  suggested: Rating;
+}
+
+export interface RunInfo extends PathProfile {
+  id: number;
+  startLifts: number[];
+  startRun: { id: number; s: number } | null;
+  endLifts: number[];
+  endRun: { id: number; s: number } | null;
+  endHome: boolean;
+  branches: { s: number; runId: number }[];
+  stops: { s: number; buildingId: number }[];
+  /** Seconds from the top of this run to the base; Infinity when it goes nowhere. */
+  homeCost: number;
+  connected: boolean;
+  skiers: number;
+}
+
+export interface LiftInfo {
+  id: number;
+  length: number;
+  baseY: number;
+  topY: number;
+  dir: Vec2;
+  topRuns: number[];
+  /** Every run that can be skied after riding this lift. */
+  reach: number[];
+  baseCost: number;
+  topCost: number;
+}
+
+export interface Network {
+  runs: Map<number, RunInfo>;
+  lifts: Map<number, LiftInfo>;
+  home: Vec2;
+}
+
+export function difficultyFromDegrees(deg: number): number {
+  const [g, b, k] = RATING_LIMITS;
+  if (deg <= g) return clamp(deg / g, 0, 0.999);
+  if (deg <= b) return 1 + (deg - g) / (b - g);
+  if (deg <= k) return 2 + (deg - b) / (k - b);
+  return Math.min(3.99, 3 + (deg - k) / 15);
+}
+
+export function profilePath(terrain: Terrain, points: readonly Vec2[]): PathProfile {
+  const pts = smoothPath(points, PATH_STEP);
+  const raw = pts.map((p) => heightAt(terrain, p.x, p.z));
+  // A groomed run is graded a little smoother than the bare ground.
+  const ys = raw.map((h, i) => (raw[Math.max(0, i - 1)] + 2 * h + raw[Math.min(raw.length - 1, i + 1)]) / 4);
+  const path: PathSample[] = [];
+  let s = 0;
+  let climb = 0;
+  for (let i = 0; i < pts.length; i++) {
+    if (i > 0) {
+      s += dist(pts[i - 1], pts[i]);
+      climb += Math.max(0, ys[i] - ys[i - 1]);
+    }
+    path.push({ x: pts[i].x, z: pts[i].z, y: raw[i], s, grade: 0 });
+  }
+  for (let i = 0; i < path.length; i++) {
+    const a = Math.max(0, i - 1);
+    const b = Math.min(path.length - 1, i + 1);
+    const run = Math.max(0.1, path[b].s - path[a].s);
+    path[i].grade = (Math.atan((ys[a] - ys[b]) / run) * 180) / Math.PI;
+  }
+  const vertical = ys[0] - ys[ys.length - 1];
+  const avg = (Math.atan(vertical / Math.max(1, s)) * 180) / Math.PI;
+  let steep = avg;
+  const window = Math.min(path.length - 1, 6);
+  for (let i = 0; i + window < path.length; i++) {
+    const run = path[i + window].s - path[i].s;
+    if (run > 0) steep = Math.max(steep, (Math.atan((ys[i] - ys[i + window]) / run) * 180) / Math.PI);
+  }
+  const difficulty = difficultyFromDegrees(0.4 * avg + 0.6 * steep);
+  return {
+    path, length: s, vertical, avg, steep, climb, difficulty,
+    suggested: Math.min(3, Math.floor(difficulty)) as Rating,
+  };
+}
+
+export function samplePath(path: readonly PathSample[], s: number): { x: number; z: number; dx: number; dz: number; grade: number } {
+  const i = clamp(Math.floor(s / PATH_STEP), 0, path.length - 2);
+  let k = i;
+  while (k < path.length - 2 && path[k + 1].s < s) k++;
+  while (k > 0 && path[k].s > s) k--;
+  const a = path[k];
+  const b = path[k + 1];
+  const len = Math.max(0.001, b.s - a.s);
+  const f = clamp((s - a.s) / len, 0, 1);
+  return {
+    x: a.x + (b.x - a.x) * f,
+    z: a.z + (b.z - a.z) * f,
+    dx: (b.x - a.x) / len,
+    dz: (b.z - a.z) / len,
+    grade: a.grade + (b.grade - a.grade) * f,
+  };
+}
+
+export function homeOf(state: GameState): Vec2 {
+  const lodge = state.buildings.find((b) => b.type === 'baseLodge');
+  return lodge ? { x: lodge.x, z: lodge.z } : { x: 0, z: 0 };
+}
+
+/** Where a run starting at p would attach. */
+export function findStart(
+  p: Vec2, lifts: readonly Lift[], runs: ReadonlyMap<number, { path: PathSample[]; length: number }>, widths: ReadonlyMap<number, number>, skip = -1,
+): { lifts: number[]; run: { id: number; s: number } | null } {
+  const near = lifts.filter((l) => dist(l.top, p) <= START_SNAP).map((l) => l.id);
+  let run: { id: number; s: number } | null = null;
+  if (near.length === 0) {
+    let best = Infinity;
+    for (const [id, info] of runs) {
+      if (id === skip) continue;
+      const hit = nearestOnPath(p, info.path);
+      if (hit.d < (widths.get(id) ?? 20) / 2 + JUNCTION_SNAP && hit.d < best && hit.s < info.length - 20) {
+        best = hit.d;
+        run = { id, s: hit.s };
+      }
+    }
+  }
+  return { lifts: near, run };
+}
+
+export function findEnd(
+  p: Vec2, home: Vec2, lifts: readonly Lift[], runs: ReadonlyMap<number, { path: PathSample[]; length: number }>, widths: ReadonlyMap<number, number>, skip = -1,
+): { home: boolean; lifts: number[]; run: { id: number; s: number } | null } {
+  const atHome = dist(p, home) <= END_SNAP + 15;
+  const near = lifts.filter((l) => dist(l.base, p) <= END_SNAP).map((l) => l.id);
+  let run: { id: number; s: number } | null = null;
+  if (!atHome && near.length === 0) {
+    let best = Infinity;
+    for (const [id, info] of runs) {
+      if (id === skip) continue;
+      const hit = nearestOnPath(p, info.path);
+      if (hit.d < (widths.get(id) ?? 20) / 2 + JUNCTION_SNAP && hit.d < best && hit.s < info.length - 8) {
+        best = hit.d;
+        run = { id, s: hit.s };
+      }
+    }
+  }
+  return { home: atHome, lifts: near, run };
+}
+
+export function buildNetwork(state: GameState, terrain: Terrain): Network {
+  const home = homeOf(state);
+  const runs = new Map<number, RunInfo>();
+  const widths = new Map<number, number>();
+  for (const run of state.runs) {
+    const profile = profilePath(terrain, run.points);
+    widths.set(run.id, run.width);
+    runs.set(run.id, {
+      ...profile, id: run.id, startLifts: [], startRun: null, endLifts: [], endRun: null, endHome: false,
+      branches: [], stops: [], homeCost: Infinity, connected: false, skiers: 0,
+    });
+  }
+
+  const lifts = new Map<number, LiftInfo>();
+  for (const lift of state.lifts) {
+    const length = dist(lift.base, lift.top);
+    lifts.set(lift.id, {
+      id: lift.id, length,
+      baseY: heightAt(terrain, lift.base.x, lift.base.z),
+      topY: heightAt(terrain, lift.top.x, lift.top.z),
+      dir: { x: (lift.top.x - lift.base.x) / length, z: (lift.top.z - lift.base.z) / length },
+      topRuns: [], reach: [], baseCost: Infinity, topCost: Infinity,
+    });
+  }
+
+  for (const info of runs.values()) {
+    const first = info.path[0];
+    const last = info.path[info.path.length - 1];
+    const start = findStart(first, state.lifts, runs, widths, info.id);
+    info.startLifts = start.lifts;
+    info.startRun = start.run;
+    for (const id of start.lifts) lifts.get(id)!.topRuns.push(info.id);
+    if (start.run) runs.get(start.run.id)!.branches.push({ s: start.run.s, runId: info.id });
+    const end = findEnd(last, home, state.lifts, runs, widths, info.id);
+    info.endHome = end.home;
+    info.endLifts = end.lifts;
+    info.endRun = end.run;
+    for (const b of state.buildings) {
+      if (!servesGuests(b)) continue;
+      const hit = nearestOnPath(b, info.path);
+      if (hit.d < RUN_STOP_RANGE + (widths.get(info.id) ?? 20) / 2 && hit.s > 10 && hit.s < info.length - 10) {
+        info.stops.push({ s: hit.s, buildingId: b.id });
+      }
+    }
+    info.branches.sort((a, b) => a.s - b.s);
+    info.stops.sort((a, b) => a.s - b.s);
+  }
+  for (const info of runs.values()) info.branches.sort((a, b) => a.s - b.s);
+
+  solveHomeCosts(state, runs, lifts, home);
+
+  // A run counts only if guests can both get to its top and get out of its bottom.
+  const fed = new Set<number>();
+  const visit = (id: number) => {
+    if (fed.has(id)) return;
+    fed.add(id);
+    const info = runs.get(id)!;
+    for (const b of info.branches) visit(b.runId);
+    if (info.endRun) visit(info.endRun.id);
+  };
+  for (const lift of lifts.values()) for (const id of lift.topRuns) visit(id);
+  for (const info of runs.values()) info.connected = fed.has(info.id) && Number.isFinite(info.homeCost);
+
+  for (const lift of lifts.values()) {
+    const seen = new Set<number>();
+    const walk = (id: number) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const info = runs.get(id)!;
+      for (const b of info.branches) walk(b.runId);
+      if (info.endRun) walk(info.endRun.id);
+    };
+    for (const id of lift.topRuns) walk(id);
+    lift.reach = [...seen];
+  }
+  return { runs, lifts, home };
+}
+
+export function servesGuests(b: Building): boolean {
+  return b.type === 'lodge' || b.type === 'bathroom' || b.type === 'baseLodge';
+}
+
+/** Relaxes travel time back to the base across lifts and runs until nothing improves. */
+export function solveHomeCosts(
+  state: GameState, runs: Map<number, RunInfo>, lifts: Map<number, LiftInfo>, home: Vec2,
+): void {
+  const runById = new Map<number, Run>(state.runs.map((r) => [r.id, r]));
+  const liftById = new Map<number, Lift>(state.lifts.map((l) => [l.id, l]));
+  for (const info of runs.values()) info.homeCost = Infinity;
+  for (const info of lifts.values()) {
+    info.baseCost = Infinity;
+    info.topCost = Infinity;
+  }
+  for (let pass = 0; pass < 40; pass++) {
+    let changed = false;
+    for (const lift of state.lifts) {
+      const info = lifts.get(lift.id)!;
+      const running = lift.open && !lift.windHold && lift.broken <= 0;
+      const ride = info.length / LIFT_TYPES[lift.type].speed + (running ? 0 : 300);
+      let base = info.baseCost;
+      const walkHome = dist(lift.base, home);
+      if (walkHome <= WALK_RANGE + 30) base = Math.min(base, walkHome / 9);
+      base = Math.min(base, ride + 12 + info.topCost);
+      for (const other of state.lifts) {
+        if (other.id === lift.id) continue;
+        const d = dist(lift.base, other.base);
+        if (d <= WALK_RANGE) base = Math.min(base, d / 9 + lifts.get(other.id)!.baseCost);
+        // A lift that starts where another one unloads: walk over and ski that lift's runs home.
+        const up = dist(lift.base, other.top);
+        if (up <= WALK_RANGE) for (const id of lifts.get(other.id)!.topRuns) base = Math.min(base, up / 9 + runs.get(id)!.homeCost);
+      }
+      let top = info.topCost;
+      for (const id of info.topRuns) top = Math.min(top, runs.get(id)!.homeCost);
+      for (const other of state.lifts) {
+        if (other.id === lift.id) continue;
+        const d = dist(lift.top, other.base);
+        if (d <= WALK_RANGE) top = Math.min(top, d / 9 + lifts.get(other.id)!.baseCost);
+        const across = dist(lift.top, other.top);
+        if (across <= WALK_RANGE) for (const id of lifts.get(other.id)!.topRuns) top = Math.min(top, across / 9 + runs.get(id)!.homeCost);
+      }
+      // Riding back down always works but nobody enjoys it.
+      top = Math.min(top, ride + 60 + base);
+      if (base < info.baseCost - 0.01 || top < info.topCost - 0.01) {
+        info.baseCost = base;
+        info.topCost = top;
+        changed = true;
+      }
+    }
+    for (const info of runs.values()) {
+      let end = Infinity;
+      const last = info.path[info.path.length - 1];
+      if (info.endHome) end = dist(last, home) / 9;
+      for (const id of info.endLifts) end = Math.min(end, dist(last, liftById.get(id)!.base) / 9 + lifts.get(id)!.baseCost);
+      if (info.endRun) {
+        const next = runs.get(info.endRun.id)!;
+        const frac = 1 - info.endRun.s / Math.max(1, next.length);
+        end = Math.min(end, next.homeCost * (0.3 + 0.7 * frac));
+      }
+      let cost = info.length / 28 + end;
+      for (const b of info.branches) cost = Math.min(cost, b.s / 28 + runs.get(b.runId)!.homeCost);
+      const run = runById.get(info.id);
+      if (run && !run.open) cost += 25;
+      if (cost < info.homeCost - 0.01) {
+        info.homeCost = cost;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+}
+
+export function buildingsNear(state: GameState, p: Vec2, range = BUILDING_RANGE): Building[] {
+  return state.buildings.filter((b) => servesGuests(b) && dist(b, p) <= range);
+}
