@@ -7,6 +7,7 @@ import { stepGuests, rehomeLostGuests } from './guests';
 import { stepLifts } from './lifts';
 import { buildNetwork, solveHomeCosts, type Network, type RunInfo } from './network';
 import { checkObjectives } from './objectives';
+import { furnishOldPark } from './park';
 import { Rng, hashString } from './rng';
 import { stepSafety, syncPatrollers } from './safety';
 import { generateTerrain, heightAt, type Terrain } from './terrain';
@@ -48,6 +49,7 @@ export class Sim {
     this.rng = new Rng(state.rngState);
     for (const g of state.guests) this.guestById.set(g.id, g);
     this.rebuild();
+    for (const run of state.runs) furnishOldPark(this, run);
   }
 
   on(event: SimEvent, fn: () => void): () => void {

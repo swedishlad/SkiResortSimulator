@@ -42,17 +42,31 @@ export interface RunInfo extends PathProfile {
   skiers: number;
 }
 
+/** Every place a lift unloads, lowest first; the last is the top. */
+export function stationsOf(lift: Lift): Vec2[] {
+  return lift.mids ? [...lift.mids, lift.top] : [lift.top];
+}
+
+export interface StationInfo {
+  p: Vec2;
+  /** Distance from the bottom. */
+  s: number;
+  runs: number[];
+  cost: number;
+}
+
 export interface LiftInfo {
   id: number;
   length: number;
   baseY: number;
   topY: number;
   dir: Vec2;
+  stations: StationInfo[];
+  /** Runs from any of its stations. */
   topRuns: number[];
   /** Every run that can be skied after riding this lift. */
   reach: number[];
   baseCost: number;
-  topCost: number;
 }
 
 export interface Network {
@@ -132,7 +146,7 @@ export function homeOf(state: GameState): Vec2 {
 export function findStart(
   p: Vec2, lifts: readonly Lift[], runs: ReadonlyMap<number, { path: PathSample[]; length: number }>, widths: ReadonlyMap<number, number>, skip = -1,
 ): { lifts: number[]; run: { id: number; s: number } | null } {
-  const near = lifts.filter((l) => dist(l.top, p) <= START_SNAP).map((l) => l.id);
+  const near = lifts.filter((l) => stationsOf(l).some((t) => dist(t, p) <= START_SNAP)).map((l) => l.id);
   let run: { id: number; s: number } | null = null;
   if (near.length === 0) {
     let best = Infinity;
@@ -189,7 +203,8 @@ export function buildNetwork(state: GameState, terrain: Terrain): Network {
       baseY: heightAt(terrain, lift.base.x, lift.base.z),
       topY: heightAt(terrain, lift.top.x, lift.top.z),
       dir: { x: (lift.top.x - lift.base.x) / length, z: (lift.top.z - lift.base.z) / length },
-      topRuns: [], reach: [], baseCost: Infinity, topCost: Infinity,
+      stations: stationsOf(lift).map((p) => ({ p, s: dist(lift.base, p), runs: [], cost: Infinity })),
+      topRuns: [], reach: [], baseCost: Infinity,
     });
   }
 
@@ -199,7 +214,12 @@ export function buildNetwork(state: GameState, terrain: Terrain): Network {
     const start = findStart(first, state.lifts, runs, widths, info.id);
     info.startLifts = start.lifts;
     info.startRun = start.run;
-    for (const id of start.lifts) lifts.get(id)!.topRuns.push(info.id);
+    for (const id of start.lifts) {
+      const lift = lifts.get(id)!;
+      lift.topRuns.push(info.id);
+      const nearest = lift.stations.slice().sort((a, b) => dist(a.p, first) - dist(b.p, first))[0];
+      nearest.runs.push(info.id);
+    }
     if (start.run) runs.get(start.run.id)!.branches.push({ s: start.run.s, runId: info.id });
     const end = findEnd(last, home, state.lifts, runs, widths, info.id);
     info.endHome = end.home;
@@ -259,7 +279,7 @@ export function solveHomeCosts(
   for (const info of runs.values()) info.homeCost = Infinity;
   for (const info of lifts.values()) {
     info.baseCost = Infinity;
-    info.topCost = Infinity;
+    for (const st of info.stations) st.cost = Infinity;
   }
   for (let pass = 0; pass < 40; pass++) {
     let changed = false;
@@ -270,29 +290,38 @@ export function solveHomeCosts(
       let base = info.baseCost;
       const walkHome = dist(lift.base, home);
       if (walkHome <= WALK_RANGE + 30) base = Math.min(base, walkHome / 9);
-      base = Math.min(base, ride + 12 + info.topCost);
+      for (const st of info.stations) base = Math.min(base, ride * (st.s / info.length) + 12 + st.cost);
       for (const other of state.lifts) {
         if (other.id === lift.id) continue;
         const d = dist(lift.base, other.base);
         if (d <= WALK_RANGE) base = Math.min(base, d / 9 + lifts.get(other.id)!.baseCost);
         // A lift that starts where another one unloads: walk over and ski that lift's runs home.
-        const up = dist(lift.base, other.top);
-        if (up <= WALK_RANGE) for (const id of lifts.get(other.id)!.topRuns) base = Math.min(base, up / 9 + runs.get(id)!.homeCost);
+        for (const st of lifts.get(other.id)!.stations) {
+          const up = dist(lift.base, st.p);
+          if (up <= WALK_RANGE) for (const id of st.runs) base = Math.min(base, up / 9 + runs.get(id)!.homeCost);
+        }
       }
-      let top = info.topCost;
-      for (const id of info.topRuns) top = Math.min(top, runs.get(id)!.homeCost);
-      for (const other of state.lifts) {
-        if (other.id === lift.id) continue;
-        const d = dist(lift.top, other.base);
-        if (d <= WALK_RANGE) top = Math.min(top, d / 9 + lifts.get(other.id)!.baseCost);
-        const across = dist(lift.top, other.top);
-        if (across <= WALK_RANGE) for (const id of lifts.get(other.id)!.topRuns) top = Math.min(top, across / 9 + runs.get(id)!.homeCost);
+      for (const st of info.stations) {
+        let cost = st.cost;
+        for (const id of st.runs) cost = Math.min(cost, runs.get(id)!.homeCost);
+        for (const other of state.lifts) {
+          if (other.id === lift.id) continue;
+          const d = dist(st.p, other.base);
+          if (d <= WALK_RANGE) cost = Math.min(cost, d / 9 + lifts.get(other.id)!.baseCost);
+          for (const far of lifts.get(other.id)!.stations) {
+            const across = dist(st.p, far.p);
+            if (across <= WALK_RANGE) for (const id of far.runs) cost = Math.min(cost, across / 9 + runs.get(id)!.homeCost);
+          }
+        }
+        // Riding back down always works but nobody enjoys it.
+        cost = Math.min(cost, ride * (st.s / info.length) + 60 + base);
+        if (cost < st.cost - 0.01) {
+          st.cost = cost;
+          changed = true;
+        }
       }
-      // Riding back down always works but nobody enjoys it.
-      top = Math.min(top, ride + 60 + base);
-      if (base < info.baseCost - 0.01 || top < info.topCost - 0.01) {
+      if (base < info.baseCost - 0.01) {
         info.baseCost = base;
-        info.topCost = top;
         changed = true;
       }
     }

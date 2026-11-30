@@ -10,7 +10,8 @@ import {
 import { skillLabel } from '../sim/guests';
 import { liftCapacity } from '../sim/lifts';
 import { guestName } from '../sim/names';
-import { buildingsNear } from '../sim/network';
+import { buildingsNear, stationsOf } from '../sim/network';
+import { FEATURES, parkScore } from '../sim/park';
 import { slidePotential } from '../sim/safety';
 import type { Building, Guest, Lift, Run } from '../sim/types';
 import { money, type Game } from '../game';
@@ -107,11 +108,13 @@ function LiftCard({ game, lift }: { game: Game; lift: Lift }) {
       <dl class="facts">
         <dt>Capacity</dt><dd>{Math.round(liftCapacity(lift) * 100)} guests an hour</dd>
         <dt>Ride</dt><dd>{waitLabel(info.length / type.speed)}, {Math.round(info.topY - info.baseY)} m up</dd>
+        <dt>Stations</dt><dd>{info.stations.length === 1 ? 'Top only' : `${info.stations.length - 1} mid, 1 top`}</dd>
         <dt>Runs reached</dt><dd>{info.reach.length}</dd>
         <dt>Wind limit</dt><dd>{type.windLimit} km/h (now {sim.state.weather.wind})</dd>
       </dl>
       <Meter label="Condition" value={lift.condition} />
-      {info.topRuns.length === 0 && <p class="callout">No run starts at the top yet, so nobody will ride it unless another lift begins there.</p>}
+      {info.stations[info.stations.length - 1].runs.length === 0 && <p class="callout">No run starts at the top yet, so nobody will ride that far unless another lift begins there.</p>}
+      <button class="btn" onClick={() => game.startExtend(lift.id)}>Extend this lift uphill</button>
       <button class="btn" disabled={lift.condition > 97} onClick={() => act(game, overhaulLift(sim, lift), 'Overhauled')}>Overhaul {money(overhaulCost(lift))}</button>
       {ups.length > 0 && <h3>Upgrade</h3>}
       <div class="upgrades">
@@ -164,11 +167,26 @@ function RunCard({ game, run }: { game: Game; run: Run }) {
       <Choice options={[{ name: 'Never', sub: 'Keep powder' }, { name: 'If free' }, { name: 'First' }]} value={run.grooming} onPick={(i) => { run.grooming = i as 0 | 1 | 2; game.notify(); }} />
       <div class="row wrap">
         <button class="btn" disabled={run.snowmaking} onClick={() => act(game, addSnowmaking(sim, run), 'Snow guns installed')}>{run.snowmaking ? 'Snow guns installed' : `Snow guns ${money(snowmakingCost(sim, run))}`}</button>
-        <button class="btn" disabled={run.park} onClick={() => act(game, addPark(sim, run), 'Terrain park built')}>{run.park ? 'Terrain park' : `Terrain park ${money(PARK_COST)}`}</button>
+        {!run.park && <button class="btn" onClick={() => act(game, addPark(sim, run), 'Terrain park opened. Now fill it')}>Terrain park {money(PARK_COST)}</button>}
       </div>
+      {run.park && (
+        <>
+          <h3>Terrain park</h3>
+          <Meter label="Park rating" value={parkScore(run) * 100} note={`${Math.round(parkScore(run) * 100)}%`} />
+          <p class="muted small">{parkSummary(run)}</p>
+          <button class="btn primary" onClick={() => game.startPark(run.id)}>Add rails, jumps and a half pipe</button>
+        </>
+      )}
       <Demolish game={game} kind="run" id={run.id} refund={0} />
     </Panel>
   );
+}
+
+function parkSummary(run: Run): string {
+  const count = new Map<string, number>();
+  for (const f of run.features ?? []) count.set(FEATURES[f.type].name, (count.get(FEATURES[f.type].name) ?? 0) + 1);
+  if (count.size === 0) return 'Empty so far. Guests will notice.';
+  return [...count].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(', ');
 }
 
 export function RatingPicker({ value, suggested, onPick }: { value: Rating | null; suggested: Rating | null; onPick: (r: Rating) => void }) {
@@ -195,7 +213,7 @@ function BuildingCard({ game, b }: { game: Game; b: Building }) {
   const needsAccess = b.type === 'lodge' || b.type === 'bathroom';
   const reachable = !needsAccess
     || buildingsNear(s, sim.net.home).includes(b)
-    || s.lifts.some((l) => buildingsNear(s, l.base).includes(b) || buildingsNear(s, l.top).includes(b))
+    || s.lifts.some((l) => [l.base, ...stationsOf(l)].some((q) => buildingsNear(s, q).includes(b)))
     || [...sim.net.runs.values()].some((r) => r.stops.some((x) => x.buildingId === b.id));
   const facts: [string, string][] = [];
   if (tier.seats) facts.push(['Seats', `${b.seated} of ${tier.seats} taken`]);

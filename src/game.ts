@@ -1,11 +1,13 @@
 import {
-  buildBuilding, buildLift, buildRun, planBuilding, planLift, planRun, suggestRoute,
+  buildBuilding, buildLift, buildRun, extendLift, extensionTop, planBuilding, planExtension, planLift, planRun, suggestRoute,
   type Plan, type RunPlan,
 } from './sim/actions';
 import {
   BUILDING_TYPES, LIFT_TYPES, RATINGS, RUN_WIDTHS, type BuildingTypeId, type LiftTypeId, type Rating,
 } from './sim/config';
-import { dist, type Vec2 } from './sim/geometry';
+import { dist, nearestOnPath, type Vec2 } from './sim/geometry';
+import { FEATURES, addFeature, planFeature, removeFeature, snapFeature, type FeatureTypeId, type ParkFeature } from './sim/park';
+import { samplePath, stationsOf } from './sim/network';
 import { loadGame, newGame, serialize, type Sim } from './sim/sim';
 import type { World, Selection } from './render/world';
 
@@ -13,6 +15,8 @@ export type Tool =
   | { kind: 'none' }
   | { kind: 'run'; points: Vec2[]; rating: Rating | null; width: number }
   | { kind: 'lift'; type: LiftTypeId; base: Vec2 | null }
+  | { kind: 'extend'; liftId: number }
+  | { kind: 'park'; runId: number; feature: FeatureTypeId | 'remove'; rot: number }
   | { kind: 'building'; type: BuildingTypeId; rot: number };
 
 export type PanelId = 'finance' | 'operations' | 'guests' | 'trails' | 'help' | null;
@@ -243,13 +247,97 @@ export class Game {
     this.buildMenu = null;
     this.setTool({ kind: 'run', points: [], rating: null, width: RUN_WIDTHS[1].width });
     // Bring a lift that still needs a run fully into view.
-    const bare = this.sim.state.lifts.find((l) => this.sim.net.lifts.get(l.id)!.topRuns.length === 0);
+    const bare = this.sim.state.lifts.find((l) => this.sim.net.lifts.get(l.id)!.stations.some((st) => st.runs.length === 0));
     if (bare) this.world.rig.flyTo({ x: (bare.base.x + bare.top.x) / 2, z: (bare.base.z + bare.top.z) / 2 }, Math.max(520, dist(bare.base, bare.top) * 2.1));
   }
 
   startLift(type: LiftTypeId): void {
     this.buildMenu = null;
     this.setTool({ kind: 'lift', type, base: null });
+  }
+
+  startExtend(liftId: number): void {
+    const lift = this.sim.liftById.get(liftId);
+    if (!lift) return;
+    this.setTool({ kind: 'extend', liftId });
+    const info = this.sim.net.lifts.get(liftId)!;
+    this.world.rig.flyTo({ x: lift.top.x + info.dir.x * 60, z: lift.top.z + info.dir.z * 60 }, 480);
+  }
+
+  startPark(runId: number): void {
+    const info = this.sim.net.runs.get(runId);
+    if (!info) return;
+    this.setTool({ kind: 'park', runId, feature: 'box', rot: 0 });
+    this.world.rig.flyTo(info.path[Math.floor(info.path.length * 0.4)], 230);
+  }
+
+  /** The spot on the park run under the cursor, or null when pointing elsewhere. */
+  private parkSpot(p: Vec2): { s: number; off: number } | null {
+    const t = this.tool;
+    if (t.kind !== 'park') return null;
+    const run = this.sim.runById.get(t.runId);
+    const info = this.sim.net.runs.get(t.runId);
+    if (!run || !info) return null;
+    const hit = nearestOnPath(p, info.path);
+    if (hit.d > run.width / 2 + 12) return null;
+    const at = samplePath(info.path, hit.s);
+    return { s: hit.s, off: (p.x - at.x) * -at.dz + (p.z - at.z) * at.dx };
+  }
+
+  private featureAt(spot: { s: number; off: number }): ParkFeature | null {
+    const t = this.tool;
+    if (t.kind !== 'park') return null;
+    const list = this.sim.runById.get(t.runId)?.features ?? [];
+    return list.find((f) => Math.abs(f.s - spot.s) < FEATURES[f.type].length / 2 + 2 && Math.abs(f.off - spot.off) < FEATURES[f.type].width / 2 + 2) ?? null;
+  }
+
+  private hoverPark(p: Vec2): void {
+    const t = this.tool;
+    if (t.kind !== 'park' || !this.tip) return;
+    const run = this.sim.runById.get(t.runId);
+    const info = this.sim.net.runs.get(t.runId);
+    const spot = this.parkSpot(p);
+    if (!run || !info || !spot) {
+      this.world.clearPreview();
+      this.tip.lines = [t.feature === 'remove' ? 'Point at a feature to remove' : `Point at ${run?.name ?? 'the run'}`];
+      return;
+    }
+    if (t.feature === 'remove') {
+      const f = this.featureAt(spot);
+      if (f) this.world.previewFeature(f, info.path, false);
+      else this.world.clearPreview();
+      this.tip.lines = f ? [`Remove ${FEATURES[f.type].name.toLowerCase()}`, `Get back ${money(FEATURES[f.type].cost * 0.3)}`] : ['Point at a feature to remove'];
+      this.tip.tone = f ? 'bad' : 'info';
+      return;
+    }
+    const off = snapFeature(run, t.feature, spot.off);
+    const plan = planFeature(this.sim, run, t.feature, spot.s, off);
+    this.world.previewFeature({ id: -1, type: t.feature, s: spot.s, off, rot: FEATURES[t.feature].turns ? t.rot : 0 }, info.path, plan.ok);
+    this.tip.lines = [FEATURES[t.feature].name, plan.ok ? money(plan.cost) : plan.reason];
+    this.tip.tone = plan.ok ? 'ok' : 'bad';
+  }
+
+  private clickPark(p: Vec2): void {
+    const t = this.tool;
+    if (t.kind !== 'park') return;
+    const run = this.sim.runById.get(t.runId);
+    const spot = this.parkSpot(p);
+    if (!run || !spot) return;
+    if (t.feature === 'remove') {
+      const f = this.featureAt(spot);
+      if (!f) return;
+      removeFeature(this.sim, run, f.id);
+      this.say(`${FEATURES[f.type].name} removed`);
+      this.tip = null;
+      this.world.clearPreview();
+      return;
+    }
+    const plan = addFeature(this.sim, run, t.feature, spot.s, snapFeature(run, t.feature, spot.off), t.rot);
+    if (plan.ok) this.say(`${FEATURES[t.feature].name} added`);
+    else this.say(plan.reason, 'bad');
+    this.tip = null;
+    this.world.clearPreview();
+    this.notify();
   }
 
   startBuilding(type: BuildingTypeId): void {
@@ -281,7 +369,7 @@ export class Game {
     const finished = this.runPlan?.endsAt && this.runPlan.profile.vertical > 6;
     const shown = this.hover && !finished ? [...t.points, this.hover] : t.points;
     const live = shown.length >= 2 ? planRun(this.sim, shown, t.width) : null;
-    const sites = t.points.length === 0 ? this.sim.state.lifts.map((l) => l.top) : [];
+    const sites = t.points.length === 0 ? this.sim.state.lifts.flatMap(stationsOf) : [];
     this.world.previewRun(live?.profile.path ?? [], t.width, t.points, !!live && (live.ok || live.reason.startsWith('End at')), sites);
     if (this.hover && this.tip) {
       if (t.points.length === 0) {
@@ -315,22 +403,23 @@ export class Game {
     if (t.kind !== 'run') return;
     const s = this.sim.state;
     const lift = t.points.length === 0
-      ? s.lifts.find((l) => this.sim.net.lifts.get(l.id)!.topRuns.length === 0) ?? s.lifts[s.lifts.length - 1]
+      ? s.lifts.find((l) => this.sim.net.lifts.get(l.id)!.stations.some((st) => st.runs.length === 0)) ?? s.lifts[s.lifts.length - 1]
       : s.lifts.slice().sort((a, b) => dist(a.top, t.points[0]) - dist(b.top, t.points[0]))[0];
     const line = this.sim.net.lifts.get(lift.id)!;
+    const from = (line.stations.find((st) => st.runs.length === 0) ?? line.stations[line.stations.length - 1]).p;
     const rating = t.rating ?? 0;
     const starts = t.points.length > 0
       ? [t.points[t.points.length - 1]]
-      : [20, -20, 36, -36].map((k) => ({ x: lift.top.x - line.dir.z * k + line.dir.x * 8, z: lift.top.z + line.dir.x * k + line.dir.z * 8 }));
+      : [20, -20, 36, -36].map((k) => ({ x: from.x - line.dir.z * k + line.dir.x * 8, z: from.z + line.dir.x * k + line.dir.z * 8 }));
     const ends = s.lifts.flatMap((l) => [26, -26, 46, -46].map((k) => {
       const d = this.sim.net.lifts.get(l.id)!.dir;
       return { x: l.base.x - d.z * k, z: l.base.z + d.x * k };
     })).filter((p) => this.sim.height(p) < this.sim.height(starts[0]) - 10)
       .sort((a, b) => dist(a, lift.base) - dist(b, lift.base)).slice(0, 6);
     let best: { points: Vec2[]; score: number } | null = null;
-    for (const from of starts) {
+    for (const start of starts) {
       for (const to of ends) {
-        const route = suggestRoute(this.sim, from, to, rating);
+        const route = suggestRoute(this.sim, start, to, rating);
         if (!route) continue;
         const points = [...t.points.slice(0, -1), ...route];
         const plan = planRun(this.sim, points, t.width);
@@ -461,7 +550,17 @@ export class Game {
       this.refreshRun();
       return;
     }
+    if (t.kind === 'park') this.hoverPark(this.hover);
     if (t.kind === 'lift') this.hoverLift(t);
+    if (t.kind === 'extend') {
+      const lift = this.sim.liftById.get(t.liftId);
+      if (!lift) return;
+      const top = extensionTop(this.sim, lift, this.hover);
+      const plan = planExtension(this.sim, lift, top);
+      this.world.previewExtension(lift.base, [...(lift.mids ?? []), lift.top], top, lift.type, plan.ok);
+      this.tip.lines = [`${Math.round(plan.added)} m longer, ${Math.round(plan.vertical)} m higher`, plan.ok || plan.reason === 'Not enough cash' ? `${plan.ok ? '' : 'Not enough cash: '}${money(plan.cost)}` : plan.reason];
+      this.tip.tone = plan.ok ? 'ok' : 'bad';
+    }
     if (t.kind === 'building') {
       const plan = planBuilding(this.sim, t.type, this.hover);
       this.world.previewBuilding(t.type, this.hover, t.rot, plan.ok);
@@ -494,7 +593,7 @@ export class Game {
     const g = this.world.pickGround(x, y);
     if (!g) return;
     let p: Vec2 = { x: g.x, z: g.z };
-    if (this.touching && (t.kind === 'building' || (t.kind === 'lift' && t.base))) {
+    if (this.touching && (t.kind === 'building' || t.kind === 'extend' || t.kind === 'park' || (t.kind === 'lift' && t.base))) {
       const last = this.pendingTap;
       const at = last && this.world.project(last.x, this.world.terrain.surface(last.x, last.z), last.z);
       if (!last || !at || Math.hypot(at.x - x, at.y - y) > 40) {
@@ -534,6 +633,19 @@ export class Game {
       this.say(`${result.name} is turning. Now give it a run`);
       this.setTool({ kind: 'none' });
       this.select({ kind: 'lift', id: result.id });
+    } else if (t.kind === 'park') {
+      this.clickPark(p);
+    } else if (t.kind === 'extend') {
+      const lift = this.sim.liftById.get(t.liftId);
+      if (!lift) return;
+      const plan = extendLift(this.sim, lift, extensionTop(this.sim, lift, p));
+      if (!plan.ok) {
+        this.say(plan.reason, 'bad');
+        return;
+      }
+      this.say(`${lift.name} extended. Its old top is now a mid-station`);
+      this.setTool({ kind: 'none' });
+      this.select({ kind: 'lift', id: lift.id });
     } else {
       const result: Plan | object = buildBuilding(this.sim, t.type, p, t.rot);
       if ('reason' in result) {
@@ -579,8 +691,8 @@ export class Game {
         this.undoPoint();
         return;
       case 'r':
-        if (this.tool.kind === 'building') {
-          this.tool.rot += Math.PI / 8;
+        if (this.tool.kind === 'building' || this.tool.kind === 'park') {
+          this.tool.rot += this.tool.kind === 'park' ? Math.PI / 12 : Math.PI / 8;
           this.hoverAt(this.pointer.x, this.pointer.y);
         } else this.startRun();
         return;

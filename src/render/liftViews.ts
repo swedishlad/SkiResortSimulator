@@ -4,7 +4,7 @@ import { dist, lerp, type Vec2 } from '../sim/geometry';
 import type { Sim } from '../sim/sim';
 import type { Lift } from '../sim/types';
 import { LowPoly, solid } from './lowpoly';
-import { chairModel, terminalModel } from './models';
+import { chairModel, midStationModel, terminalModel } from './models';
 
 const CHAIR_CAP: Record<LiftTypeId, number> = { carpet: 1, single: 700, double: 900, quad: 900, express: 700, six: 700, gondola: 600 };
 
@@ -15,24 +15,30 @@ export interface CableLine {
   gauge: number;
   /** Rope height at a distance from the bottom. */
   y: (s: number) => number;
-  towers: { s: number; y: number }[];
+  towers: { s: number; y: number; station: boolean }[];
 }
 
 /** Tower heights are raised until the rope clears the ground everywhere between them. */
-export function cableLine(base: Vec2, top: Vec2, type: LiftTypeId, surface: (x: number, z: number) => number): CableLine {
+export function cableLine(base: Vec2, top: Vec2, type: LiftTypeId, surface: (x: number, z: number) => number, mids: readonly Vec2[] = []): CableLine {
   const length = dist(base, top);
   const dir = { x: (top.x - base.x) / length, z: (top.z - base.z) / length };
   const ground = (s: number): number => surface(base.x + dir.x * s, base.z + dir.z * s);
   const big = type === 'express' || type === 'six' || type === 'gondola';
   const gap = big ? 62 : 46;
-  const n = Math.max(1, Math.round(length / gap));
   const stationY = 9.2;
-  const towers: { s: number; y: number }[] = [];
-  for (let i = 0; i <= n; i++) {
-    const s = (i / n) * length;
-    const end = i === 0 || i === n;
-    towers.push({ s, y: ground(s) + (end ? stationY : 12) });
+  // The rope comes down to the ground at every station, with towers spaced evenly in between.
+  const stops = [0, ...mids.map((m) => dist(base, m)), length];
+  const towers: CableLine['towers'] = [{ s: 0, y: ground(0) + stationY, station: true }];
+  for (let k = 1; k < stops.length; k++) {
+    const from = stops[k - 1];
+    const span = stops[k] - from;
+    const count = Math.max(1, Math.round(span / gap));
+    for (let i = 1; i <= count; i++) {
+      const s = from + (i / count) * span;
+      towers.push({ s, y: ground(s) + (i === count ? stationY : 12), station: i === count });
+    }
   }
+  const n = towers.length - 1;
   for (let pass = 0; pass < 6; pass++) {
     for (let i = 0; i < n; i++) {
       const a = towers[i];
@@ -40,8 +46,8 @@ export function cableLine(base: Vec2, top: Vec2, type: LiftTypeId, surface: (x: 
       for (let f = 0.1; f < 0.95; f += 0.1) {
         const need = ground(lerp(a.s, b.s, f)) + 8.6 - lerp(a.y, b.y, f);
         if (need <= 0) continue;
-        if (i > 0) a.y += need * (1 - f) * 1.1;
-        if (i + 1 < n) b.y += need * f * 1.1;
+        if (!a.station) a.y += need * (1 - f) * 1.1;
+        if (!b.station) b.y += need * f * 1.1;
       }
     }
   }
@@ -92,12 +98,12 @@ export class LiftViews {
     const alive = new Set<number>();
     for (const lift of sim.state.lifts) {
       alive.add(lift.id);
-      const key = `${lift.type}:${lift.base.x}:${lift.base.z}:${lift.top.x}:${lift.top.z}`;
+      const key = `${lift.type}:${lift.base.x}:${lift.base.z}:${lift.top.x}:${lift.top.z}:${lift.mids?.length ?? 0}`;
       const old = this.views.get(lift.id);
       if (old?.key === key) continue;
       if (old) this.drop(lift.id);
-      const line = cableLine(lift.base, lift.top, lift.type, this.surface);
-      const group = liftGeometry(lift.base, lift.top, lift.type, line, this.surface);
+      const line = cableLine(lift.base, lift.top, lift.type, this.surface, lift.mids);
+      const group = liftGeometry(lift.base, lift.top, lift.type, line, this.surface, solid, lift.mids);
       this.group.add(group);
       this.views.set(lift.id, { key, group, line });
     }
@@ -146,6 +152,7 @@ export class LiftViews {
 /** Stations, towers and rope as one static mesh. Also used for the placement preview. */
 export function liftGeometry(
   base: Vec2, top: Vec2, type: LiftTypeId, line: CableLine, surface: (x: number, z: number) => number, material: THREE.Material = solid,
+  mids: readonly Vec2[] = [],
 ): THREE.Group {
   const group = new THREE.Group();
   const facing = Math.atan2(line.dir.x, line.dir.z);
@@ -162,6 +169,12 @@ export function liftGeometry(
   const t = add(terminalModel(type, true).build());
   t.position.set(top.x, surface(top.x, top.z), top.z);
   t.rotation.y = facing + Math.PI;
+
+  for (const p of mids) {
+    const mid = add(midStationModel(type, line.gauge).build());
+    mid.position.set(p.x, surface(p.x, p.z), p.z);
+    mid.rotation.y = facing;
+  }
 
   const m = new LowPoly();
   if (type === 'carpet') {
@@ -184,6 +197,7 @@ export function liftGeometry(
     const big = line.gauge > 4;
     for (let i = 1; i < line.towers.length - 1; i++) {
       const tw = line.towers[i];
+      if (tw.station) continue;
       const x = base.x + line.dir.x * tw.s;
       const z = base.z + line.dir.z * tw.s;
       const g = surface(x, z) - 1;

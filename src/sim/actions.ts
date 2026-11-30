@@ -5,7 +5,7 @@ import {
 import { planArrivals } from './days';
 import { clamp, dist, nearestOnPath, segmentDistance, type Vec2 } from './geometry';
 import { liftName, runName } from './names';
-import { findEnd, findStart, profilePath, type PathProfile } from './network';
+import { findEnd, findStart, profilePath, stationsOf, type PathProfile } from './network';
 import { checkObjectives } from './objectives';
 import { newRunDepth, type Sim } from './sim';
 import { inBounds, slopeAt } from './terrain';
@@ -37,7 +37,11 @@ const widthsOf = (sim: Sim) => new Map(sim.state.runs.map((r) => [r.id, r.width]
 
 export function runStartAt(sim: Sim, p: Vec2): string | null {
   const start = findStart(p, sim.state.lifts, sim.net.runs, widthsOf(sim));
-  if (start.lifts.length > 0) return `top of ${sim.liftById.get(start.lifts[0])!.name}`;
+  if (start.lifts.length > 0) {
+    const lift = sim.liftById.get(start.lifts[0])!;
+    const mid = (lift.mids ?? []).some((m) => dist(m, p) < dist(lift.top, p));
+    return `${mid ? 'mid-station' : 'top'} of ${lift.name}`;
+  }
   if (start.run) return `junction on ${sim.runById.get(start.run.id)!.name}`;
   return null;
 }
@@ -122,6 +126,7 @@ export function addPark(sim: Sim, run: Run): Plan {
   if (!plan.ok || run.park) return plan;
   sim.spend('construction', plan.cost);
   run.park = true;
+  run.features = [];
   run.invested += plan.cost;
   sim.emit('layout');
   return plan;
@@ -156,7 +161,7 @@ export function planLift(sim: Sim, type: LiftTypeId, base: Vec2, top: Vec2): Pla
     }
   }
   for (const l of sim.state.lifts) {
-    for (const a of [l.base, l.top]) {
+    for (const a of [l.base, ...stationsOf(l)]) {
       for (const b of [base, top]) if (dist(a, b) < 17) return result(no(`Too close to ${l.name}`, cost));
     }
   }
@@ -215,6 +220,63 @@ export function upgradeLift(sim: Sim, lift: Lift, type: LiftTypeId): Plan {
   return option.plan;
 }
 
+/** The new top for a cursor position: always straight on along the existing line. */
+export function extensionTop(sim: Sim, lift: Lift, cursor: Vec2): Vec2 {
+  const info = sim.net.lifts.get(lift.id)!;
+  const along = (cursor.x - lift.base.x) * info.dir.x + (cursor.z - lift.base.z) * info.dir.z;
+  const s = Math.max(info.length, along);
+  return { x: lift.base.x + info.dir.x * s, z: lift.base.z + info.dir.z * s };
+}
+
+export function planExtension(sim: Sim, lift: Lift, top: Vec2): Plan & { length: number; added: number; vertical: number } {
+  const t = LIFT_TYPES[lift.type];
+  const length = dist(lift.base, top);
+  const added = length - dist(lift.base, lift.top);
+  const vertical = sim.height(top) - sim.height(lift.top);
+  // New line, plus rebuilding the old top as a mid-station.
+  const cost = Math.round((t.costPerUnit * added * 1.1 + t.baseCost * 0.3) / 50) * 50;
+  const result = (p: Plan) => ({ ...p, length, added, vertical });
+  if (added < 40) return result(no('Extend it at least 40 m', cost));
+  if (length > t.maxLength) return result(no(`A ${t.name.toLowerCase()} can be at most ${t.maxLength} m. Upgrade it to go further`, cost));
+  if (!inBounds(top)) return result(no('Too close to the edge of the map', cost));
+  if (vertical < (lift.type === 'carpet' ? 1.5 : 6)) return result(no('The new top must be higher than the old one', cost));
+  const limit = lift.type === 'carpet' ? 18 : 38;
+  if (slopeAt(sim.terrain, top.x, top.z) > limit) return result(no('New top is on ground that is too steep', cost));
+  if (lift.type === 'carpet') {
+    for (let f = 0; f <= 1; f += 0.1) {
+      if (slopeAt(sim.terrain, lift.top.x + (top.x - lift.top.x) * f, lift.top.z + (top.z - lift.top.z) * f) > 16) return result(no('Too steep for a carpet', cost));
+    }
+  }
+  for (const l of sim.state.lifts) {
+    if (l.id !== lift.id && [l.base, ...stationsOf(l)].some((q) => dist(q, top) < 17)) return result(no(`Too close to ${l.name}`, cost));
+  }
+  for (const b of sim.state.buildings) {
+    const r = BUILDING_TYPES[b.type].radius;
+    if (dist(b, top) < r + 10) return result(no(`Too close to ${b.name}`, cost));
+    if (segmentDistance(b, lift.top, top).d < r * 0.5) return result(no(`The line crosses ${b.name}`, cost));
+  }
+  return result(afford(sim, cost));
+}
+
+export function extendLift(sim: Sim, lift: Lift, top: Vec2): Plan {
+  const plan = planExtension(sim, lift, top);
+  if (!plan.ok) return plan;
+  sim.spend('construction', plan.cost);
+  const oldStop = lift.mids?.length ?? 0;
+  for (const g of sim.state.guests) {
+    if (g.liftId !== lift.id) continue;
+    // People already on their way keep the stop they set out for.
+    if (g.state === 'riding' || g.state === 'queue') g.stop = Math.min(g.stop ?? oldStop, oldStop);
+    if (g.state === 'downloading') g.boardTravel -= plan.added;
+  }
+  lift.mids = [...(lift.mids ?? []), lift.top];
+  lift.top = { x: top.x, z: top.z };
+  lift.invested += plan.cost;
+  sim.rebuild();
+  checkObjectives(sim);
+  return plan;
+}
+
 export function overhaulCost(lift: Lift): number {
   return Math.round((lift.invested * 0.05 * (1 - lift.condition / 100) + 80) / 10) * 10;
 }
@@ -249,7 +311,7 @@ export function planBuilding(sim: Sim, type: BuildingTypeId, p: Vec2): Plan {
     if (nearestOnPath(p, info.path).d < run.width / 2 + t.radius * 0.85) return no(`On top of ${run.name}`, tier.cost);
   }
   for (const l of sim.state.lifts) {
-    if (dist(l.base, p) < t.radius + 10 || dist(l.top, p) < t.radius + 10) return no(`Too close to ${l.name}`, tier.cost);
+    if ([l.base, ...stationsOf(l)].some((q) => dist(q, p) < t.radius + 10)) return no(`Too close to ${l.name}`, tier.cost);
     if (segmentDistance(p, l.base, l.top).d < t.radius * 0.5) return no(`Under the ${l.name} line`, tier.cost);
     const dir = sim.net.lifts.get(l.id)!.dir;
     const back = { x: l.base.x - dir.x * 48, z: l.base.z - dir.z * 48 };
@@ -381,7 +443,7 @@ export function suggestRoute(sim: Sim, from: Vec2, to: Vec2, rating: Rating): Ve
       for (const b of sim.state.buildings) if (dist(b, { x, z }) < BUILDING_TYPES[b.type].radius + 22) blocked += 200;
       // Keep clear of lift lines except right at the stations.
       for (const l of sim.state.lifts) {
-        if (segmentDistance({ x, z }, l.base, l.top).d < 17 && dist(l.top, { x, z }) > 40 && dist(l.base, { x, z }) > 40) blocked += 45;
+        if (segmentDistance({ x, z }, l.base, l.top).d < 17 && stationsOf(l).every((q) => dist(q, { x, z }) > 40) && dist(l.base, { x, z }) > 40) blocked += 45;
       }
       const cost = d * (1 + Math.abs(grade - ideal) * 0.045 + over * 0.5 + (grade < 1.5 ? 2.2 : 0)) + turn * 14 + blocked;
       const g = cur.g + cost;

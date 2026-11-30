@@ -326,6 +326,8 @@ export function HelpPanel({ game }: { game: Game }) {
         <li>Slow rescues. Patrol huts high on the mountain cut response times.</li>
         <li>Steep runs after a big storm. Close them, or buy a patrol station to clear slides.</li>
         <li>Thaws. Snowmaking keeps low runs open.</li>
+        <li>Outgrown lifts. Extend one uphill from its panel; the old top becomes a mid-station.</li>
+        <li>Empty parks. Open a terrain park on a run, then fill it with rails, jumps and a half pipe.</li>
       </ul>
       <h3>Controls</h3>
       <table class="keys">
@@ -334,7 +336,7 @@ export function HelpPanel({ game }: { game: Game }) {
           <tr><td>Right drag, or Q E</td><td>Rotate and tilt</td></tr>
           <tr><td>Wheel</td><td>Zoom</td></tr>
           <tr><td>Space, 1 to 4</td><td>Pause, speed</td></tr>
-          <tr><td>R</td><td>New run, or turn a building</td></tr>
+          <tr><td>R</td><td>New run, or turn a building or rail</td></tr>
           <tr><td>Backspace, Enter</td><td>Undo a point, build the run</td></tr>
           <tr><td>G, P, T, L</td><td>Slopes, polygons, trail map, labels</td></tr>
           <tr><td>Esc or right click</td><td>Cancel</td></tr>

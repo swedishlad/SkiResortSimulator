@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { BUILDING_TYPES, RATINGS, type BuildingTypeId, type LiftTypeId, type Rating } from '../sim/config';
 import { clamp, dist, lerp, nearestOnPath, smoothstep, type Vec2 } from '../sim/geometry';
-import type { PathSample } from '../sim/network';
+import { stationsOf, type PathSample } from '../sim/network';
+import type { ParkFeature } from '../sim/park';
 import type { Sim } from '../sim/sim';
 import type { WeatherKind } from '../sim/types';
 import { HALF } from '../sim/terrain';
@@ -10,6 +11,7 @@ import { CameraRig } from './cameraRig';
 import { cableLine, liftGeometry, LiftViews } from './liftViews';
 import { glow } from './lowpoly';
 import { GroundPaint } from './paint';
+import { ParkViews, featureObject } from './parkViews';
 import { Scenery } from './scenery';
 import { buildTerrainMesh, type TerrainMesh } from './terrainMesh';
 
@@ -31,6 +33,7 @@ export class World {
   paint: GroundPaint;
   private buildings!: BuildingViews;
   private actors!: Actors;
+  private parks!: ParkViews;
   private root = new THREE.Group();
   private preview = new THREE.Group();
   private ghostKey = '';
@@ -44,8 +47,8 @@ export class World {
   private fogFar = 3600;
   private ring: THREE.Mesh;
   private ringOuter: THREE.Mesh;
-  private ok = new THREE.MeshLambertMaterial({ color: '#58c48a', transparent: true, opacity: 0.72, depthWrite: false });
-  private bad = new THREE.MeshLambertMaterial({ color: '#e0503f', transparent: true, opacity: 0.62, depthWrite: false });
+  private ok = new THREE.MeshLambertMaterial({ color: '#58c48a', transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide });
+  private bad = new THREE.MeshLambertMaterial({ color: '#e0503f', transparent: true, opacity: 0.62, depthWrite: false, side: THREE.DoubleSide });
   private off: (() => void)[] = [];
   private paintTimer = 0;
   private ratio = Math.min(window.devicePixelRatio, 1.5);
@@ -125,7 +128,8 @@ export class World {
     this.lifts = new LiftViews(surface);
     this.buildings = new BuildingViews(surface);
     this.actors = new Actors(surface, this.lifts);
-    this.root.add(this.terrain.group, this.scenery.group, this.lifts.group, this.buildings.group, this.actors.group);
+    this.parks = new ParkViews(surface);
+    this.root.add(this.terrain.group, this.scenery.group, this.lifts.group, this.buildings.group, this.parks.group, this.actors.group);
     this.rig = new CameraRig(surface);
     const b = sim.terrain.base;
     const top = sim.terrain.starterLift.top;
@@ -140,6 +144,7 @@ export class World {
     if (!this.sim) return;
     this.lifts.sync(this.sim);
     this.buildings.sync(this.sim);
+    this.parks.sync(this.sim);
     this.scenery.refresh(this.sim);
     this.paint.update(this.sim);
   }
@@ -239,7 +244,7 @@ export class World {
       }
     }
     for (const l of sim.state.lifts) {
-      for (const p of [l.base, l.top]) {
+      for (const p of [l.base, ...stationsOf(l)]) {
         const sphere = new THREE.Sphere(new THREE.Vector3(p.x, this.terrain.surface(p.x, p.z) + 5, p.z), 9);
         if (ray.intersectSphere(sphere, hit)) {
           const d = hit.distanceTo(ray.origin);
@@ -340,6 +345,24 @@ export class World {
     }
     const line = cableLine(base, top, type, this.terrain.surface);
     const group = liftGeometry(base, top, type, line, this.terrain.surface, valid ? this.ok : this.bad);
+    group.traverse((o) => {
+      o.castShadow = false;
+    });
+    this.preview.add(group);
+  }
+
+  previewFeature(f: ParkFeature, path: readonly PathSample[], valid: boolean): void {
+    this.clearPreview();
+    const ghost = featureObject(f, path, this.terrain.surface, valid ? this.ok : this.bad);
+    ghost.position.y += 0.1;
+    this.preview.add(ghost);
+  }
+
+  /** The whole line as it would look, so the new mid-station shows too. */
+  previewExtension(base: Vec2, mids: readonly Vec2[], top: Vec2, type: LiftTypeId, valid: boolean): void {
+    this.clearPreview();
+    const line = cableLine(base, top, type, this.terrain.surface, mids);
+    const group = liftGeometry(base, top, type, line, this.terrain.surface, valid ? this.ok : this.bad, mids);
     group.traverse((o) => {
       o.castShadow = false;
     });

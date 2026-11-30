@@ -70,6 +70,23 @@ export class LowPoly {
     return this;
   }
 
+  /** A solid with a shaped top: the outline is [z, height] pairs, stretched to a width along x. */
+  ramp(w: number, outline: readonly [number, number][], foot: number, top: string, side: string): this {
+    const r = w / 2;
+    for (let i = 0; i < outline.length - 1; i++) {
+      const [z0, y0] = outline[i];
+      const [z1, y1] = outline[i + 1];
+      this.quad([-r, y0, z0], [-r, y1, z1], [r, y1, z1], [r, y0, z0], top);
+      this.quad([-r, foot, z0], [-r, foot, z1], [-r, y1, z1], [-r, y0, z0], side);
+      this.quad([r, foot, z1], [r, foot, z0], [r, y0, z0], [r, y1, z1], side);
+    }
+    const [za, ya] = outline[0];
+    const [zb, yb] = outline[outline.length - 1];
+    this.quad([r, foot, za], [-r, foot, za], [-r, ya, za], [r, ya, za], side);
+    this.quad([-r, foot, zb], [r, foot, zb], [r, yb, zb], [-r, yb, zb], side);
+    return this;
+  }
+
   /** A lit window facing along the angle (0 is +z). */
   window(w: number, h: number, x: number, y: number, z: number, facing = 0): this {
     const cos = Math.cos(facing);

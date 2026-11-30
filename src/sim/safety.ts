@@ -36,7 +36,7 @@ export function rollInjury(
   hazard *= 1 + 0.9 * Math.max(0, 0.35 - g.energy) / 0.35;
   hazard *= run.width < 18 ? 1.3 : run.width > 28 ? 0.8 : 1;
   hazard *= 1 + 0.9 * smoothstep(26, 14, run.depth);
-  if (run.park) hazard *= 1.5;
+  if (run.park) hazard *= 1.12;
   if (g.lesson) hazard *= 0.55;
   if (sim.rng.next() >= hazard * dt) return false;
   injure(sim, g, run, info);

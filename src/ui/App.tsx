@@ -6,6 +6,7 @@ import { operatingProfit } from '../sim/days';
 import { dayOfWeek, holiday } from '../sim/economy';
 import { resolveEvent } from '../sim/events';
 import { activeObjectives } from '../sim/objectives';
+import { FEATURES, FEATURE_ORDER, MAX_FEATURES, parkScore } from '../sim/park';
 import { ARCHETYPE_LABEL } from '../sim/terrain';
 import type { GameState } from '../sim/types';
 import { WEATHER_LABEL } from '../sim/weather';
@@ -105,7 +106,7 @@ function Hud({ game }: { game: Game }) {
         <Alerts game={game} />
       </div>
       <div class="right">
-        {game.tool.kind === 'run' ? <RunTool game={game} /> : game.tool.kind !== 'none' ? <PlaceTool game={game} />
+        {game.tool.kind === 'run' ? <RunTool game={game} /> : game.tool.kind === 'park' ? <ParkTool game={game} /> : game.tool.kind !== 'none' ? <PlaceTool game={game} />
           : game.selection ? <Inspector game={game} /> : game.panel ? panels[game.panel] : null}
       </div>
       <BuildBar game={game} />
@@ -344,8 +345,70 @@ function RunTool({ game }: { game: Game }) {
   );
 }
 
+function ParkTool({ game }: { game: Game }) {
+  const t = game.tool;
+  if (t.kind !== 'park') return null;
+  const run = game.sim.runById.get(t.runId);
+  if (!run) return null;
+  const pick = (feature: typeof t.feature) => {
+    t.feature = feature;
+    game.world.clearPreview();
+    game.notify();
+  };
+  const done = () => {
+    game.setTool({ kind: 'none' });
+    game.select({ kind: 'run', id: run.id });
+  };
+  return (
+    <section class="panel" aria-label="Terrain park">
+      <header>
+        <h2>{run.name} park</h2>
+        <button class="icon-btn" aria-label="Done" onClick={done}><Icon name="close" /></button>
+      </header>
+      <div class="panel-body">
+        <p>Pick a feature, then click on the run. Variety counts for more than repeats.</p>
+        <p class="muted small">{run.features?.length ?? 0} of {MAX_FEATURES} features, park rating {Math.round(parkScore(run) * 100)}%. Press R to turn boxes and rails.</p>
+        <div class="upgrades" role="radiogroup" aria-label="Feature">
+          {FEATURE_ORDER.map((id) => {
+            const f = FEATURES[id];
+            return (
+              <button key={id} role="radio" aria-checked={t.feature === id} class={`upgrade ${t.feature === id ? 'picked' : ''}`} onClick={() => pick(id)}>
+                <span><b>{f.name}</b><small>{f.blurb}</small></span>
+                <span class="price">{money(f.cost)}</span>
+              </button>
+            );
+          })}
+          <button role="radio" aria-checked={t.feature === 'remove'} class={`upgrade ${t.feature === 'remove' ? 'picked' : ''}`} disabled={!run.features?.length} onClick={() => pick('remove')}>
+            <span><b>Remove a feature</b><small>Get back 30% of its price.</small></span>
+          </button>
+        </div>
+        <button class="btn primary wide" onClick={done}>Done</button>
+      </div>
+    </section>
+  );
+}
+
 function PlaceTool({ game }: { game: Game }) {
   const t = game.tool;
+  if (t.kind === 'extend') {
+    const lift = game.sim.liftById.get(t.liftId);
+    if (!lift) return null;
+    const max = LIFT_TYPES[lift.type].maxLength;
+    return (
+      <section class="panel" aria-label="Extend lift">
+        <header>
+          <h2>Extend {lift.name}</h2>
+          <button class="icon-btn" aria-label="Cancel" onClick={() => game.setTool({ kind: 'none' })}><Icon name="close" /></button>
+        </header>
+        <div class="panel-body">
+          <p>Click further uphill. The line carries straight on to that point.</p>
+          <p>Today's top becomes a mid-station, so its runs keep working. Guests choose which stop to get off at.</p>
+          <p class="muted small">A {LIFT_TYPES[lift.type].name.toLowerCase()} can be up to {max} m. This one is {Math.round(game.sim.net.lifts.get(lift.id)!.length)} m.</p>
+          <button class="btn" onClick={() => game.setTool({ kind: 'none' })}>Cancel</button>
+        </div>
+      </section>
+    );
+  }
   if (t.kind !== 'lift' && t.kind !== 'building') return null;
   const title = t.kind === 'lift' ? LIFT_TYPES[t.type].name : BUILDING_TYPES[t.type].name;
   const tier = t.kind === 'building' ? BUILDING_TYPES[t.type].tiers[0] : null;

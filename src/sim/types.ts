@@ -1,5 +1,6 @@
 import type { BuildingTypeId, LiftTypeId, Rating } from './config';
 import type { Vec2 } from './geometry';
+import type { ParkFeature } from './park';
 
 // Everything in GameState is plain JSON so a save is just a serialised copy.
 
@@ -9,6 +10,8 @@ export interface Lift {
   type: LiftTypeId;
   base: Vec2;
   top: Vec2;
+  /** Former tops, lowest first. Guests can get off at these. Absent on lifts that were never extended. */
+  mids?: Vec2[];
   open: boolean;
   condition: number;
   /** Total distance the haul rope has moved. */
@@ -36,6 +39,7 @@ export interface Run {
   grooming: 0 | 1 | 2;
   snowmaking: boolean;
   park: boolean;
+  features?: ParkFeature[];
   depth: number;
   quality: number;
   powder: number;
@@ -107,6 +111,8 @@ export interface Guest {
   s: number;
   seat: number;
   boardTravel: number;
+  /** Which station to get off at: an index into the lift's mids, or past the end for the top. */
+  stop?: number;
   phase: number;
   timer: number;
   waited: number;
@@ -122,6 +128,9 @@ export interface Guest {
   lastBranch: number;
   thoughts: string[];
   severity: number;
+  /** Park feature being ridden, and height above the snow. */
+  hit?: number;
+  air?: number;
 }
 
 export interface Patroller {

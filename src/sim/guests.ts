@@ -2,10 +2,11 @@ import {
   BUILDING_RANGE, BUILDING_TYPES, LAST_CHAIR, LIFT_TYPES, RATINGS, WAGES, WALK_RANGE, WALK_SPEED,
 } from './config';
 import { fairPrice } from './economy';
-import { clamp, dist, type Vec2 } from './geometry';
+import { clamp, dist, lerp, type Vec2 } from './geometry';
 import { estimateWait, queueSpot, ropeMoves } from './lifts';
-import { buildingsNear, samplePath } from './network';
-import { rollInjury } from './safety';
+import { buildingsNear, samplePath, stationsOf } from './network';
+import { FEATURES, crashChance, parkPull, parkScore, rideFeatures } from './park';
+import { injure, rollInjury } from './safety';
 import type { Sim } from './sim';
 import { wearRun } from './snow';
 import type { Building, Guest, Lift, Run } from './types';
@@ -40,6 +41,8 @@ export const THOUGHTS = {
   rescued: { text: 'Patrol was quick and kind', good: true },
   sameRuns: { text: 'Same runs over and over', good: false },
   variety: { text: 'So much variety', good: true },
+  bigTrick: { text: 'Landed something huge', good: true },
+  emptyPark: { text: 'The terrain park has nothing in it', good: false },
   parkFun: { text: 'The terrain park is a blast', good: true },
   lesson: { text: 'My instructor was great', good: true },
 } as const;
@@ -74,7 +77,7 @@ export function runAppeal(sim: Sim, run: Run, skill: number): number {
   const match = d > 0 ? Math.max(0.03, 1 - 0.78 * d) : Math.max(0.12, 1 + 0.3 * d);
   const snow = 0.4 + 0.6 * (run.quality / 100);
   const powder = (Math.min(30, run.powder) / 30) * Math.max(0, skill - 0.4) * 0.9;
-  const park = run.park && skill > 0.35 && skill < 0.9 ? 0.18 : 0;
+  const park = parkPull(run, skill);
   const density = info.skiers / Math.max(1, (info.length * run.width) / 1000);
   return Math.max(0.01, match * snow + powder + park - Math.max(0, density - 2.6) * 0.12);
 }
@@ -105,7 +108,7 @@ export function refreshAppeal(sim: Sim): void {
   for (const lift of s.lifts) {
     const row = sim.liftAppeal.get(lift.id)!;
     for (const next of s.lifts) {
-      if (next.id === lift.id || dist(lift.top, next.base) > WALK_RANGE || !sim.liftRunning(next)) continue;
+      if (next.id === lift.id || !stationsOf(lift).some((t) => dist(t, next.base) <= WALK_RANGE) || !sim.liftRunning(next)) continue;
       const nextRow = sim.liftAppeal.get(next.id)!;
       for (let b = 0; b < BANDS; b++) row[b] = Math.max(row[b], nextRow[b] * 0.86);
     }
@@ -227,6 +230,8 @@ function startRun(sim: Sim, g: Guest, runId: number, s: number): void {
   g.runId = runId;
   g.s = s;
   g.lastBranch = -1;
+  g.hit = undefined;
+  g.air = 0;
   g.phase = sim.rng.range(0, 6);
 }
 
@@ -261,9 +266,9 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
   let bestScore = -Infinity;
   let act: (() => void) | null = null;
   for (const lift of s.lifts) {
-    const atTop = atLift === lift.id || dist(lift.top, here) <= (atLift >= 0 ? 60 : WALK_RANGE);
-    if (atTop) {
-      for (const id of sim.net.lifts.get(lift.id)!.topRuns) {
+    for (const st of sim.net.lifts.get(lift.id)!.stations) {
+      if (dist(st.p, here) > (atLift >= 0 ? 60 : WALK_RANGE)) continue;
+      for (const id of st.runs) {
         const run = sim.runById.get(id)!;
         const a = runAppeal(sim, run, g.skill);
         if (a <= 0) continue;
@@ -302,6 +307,34 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
   else routeHome(sim, g, atLift);
 }
 
+/** Picks where to get off a lift that stops at more than one place. */
+function chooseStation(sim: Sim, g: Guest, lift: Lift): number {
+  const stations = sim.net.lifts.get(lift.id)!.stations;
+  let best = stations.length - 1;
+  if (best === 0) return 0;
+  let bestScore = -Infinity;
+  stations.forEach((st, i) => {
+    let score: number;
+    if (g.goal !== 'ski') {
+      score = -st.cost - st.s / 10;
+    } else {
+      let appeal = 0;
+      for (const id of st.runs) appeal = Math.max(appeal, runAppeal(sim, sim.runById.get(id)!, g.skill));
+      for (const next of sim.state.lifts) {
+        if (next.id !== lift.id && dist(st.p, next.base) <= WALK_RANGE && sim.liftRunning(next)) {
+          appeal = Math.max(appeal, appealFor(sim, next, g.skill) * 0.86);
+        }
+      }
+      score = appeal > 0 ? appeal * 3 + sim.rng.gauss() * 0.35 : -100 + i;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  });
+  return best;
+}
+
 /** Takes the next step on the quickest way back to the base. */
 function routeHome(sim: Sim, g: Guest, atLift: number): void {
   const here: Vec2 = { x: g.x, z: g.z };
@@ -309,9 +342,10 @@ function routeHome(sim: Sim, g: Guest, atLift: number): void {
   let act: (() => void) | null = null;
   for (const lift of sim.state.lifts) {
     const info = sim.net.lifts.get(lift.id)!;
-    const toTop = dist(lift.top, here);
-    if (lift.id === atLift || toTop <= WALK_RANGE) {
-      for (const id of info.topRuns) {
+    for (const st of info.stations) {
+      const toTop = dist(st.p, here);
+      if (toTop > WALK_RANGE) continue;
+      for (const id of st.runs) {
         const run = sim.net.runs.get(id)!;
         // Tired guests still avoid terrain far beyond them if there is any other way.
         const scare = Math.max(0, sim.runById.get(id)!.rating + 0.5 - idealDifficulty(g.skill) - 0.4) * 40;
@@ -323,13 +357,14 @@ function routeHome(sim: Sim, g: Guest, atLift: number): void {
       }
     }
     if (lift.id === atLift) {
-      const cost = info.length / LIFT_TYPES[lift.type].speed + 55 + info.baseCost;
+      const along = Math.min(info.length, dist(lift.base, here));
+      const cost = along / LIFT_TYPES[lift.type].speed + 55 + info.baseCost;
       if (cost < best) {
         best = cost;
         act = () => {
           g.state = 'downloading';
           g.liftId = lift.id;
-          g.boardTravel = lift.travel;
+          g.boardTravel = lift.travel - (info.length - along);
           g.seat = 0;
         };
       }
@@ -524,7 +559,8 @@ function stepGuest(sim: Sim, g: Guest, dt: number): void {
     case 'riding': {
       const lift = sim.liftById.get(g.liftId)!;
       const info = sim.net.lifts.get(g.liftId)!;
-      const along = Math.min(info.length, Math.max(0, lift.travel - g.boardTravel));
+      const stop = info.stations[Math.min(g.stop ?? 99, info.stations.length - 1)];
+      const along = Math.min(stop.s, Math.max(0, lift.travel - g.boardTravel));
       g.x = lift.base.x + info.dir.x * along;
       g.z = lift.base.z + info.dir.z * along;
       g.heading = Math.atan2(info.dir.x, info.dir.z);
@@ -532,7 +568,7 @@ function stepGuest(sim: Sim, g: Guest, dt: number): void {
         g.happy -= dt * 0.35;
         if (sim.rng.chance(dt * 0.05)) think(sim, g, 'liftBroken');
       }
-      if (along >= info.length) {
+      if (along >= stop.s) {
         const comfort = LIFT_TYPES[lift.type].comfort;
         g.happy += (comfort - 0.5) * 1.6;
         if (comfort < 0.55 && s.weather.temp < -8 && sim.rng.chance(0.2)) think(sim, g, 'coldLift');
@@ -590,6 +626,7 @@ function arriveAt(sim: Sim, g: Guest): void {
       // Lines that grew while walking over send the impatient elsewhere, once.
       g.state = 'queue';
       g.liftId = lift.id;
+      g.stop = chooseStation(sim, g, lift);
       g.waited = 0;
       lift.queue.push(g.id);
       return;
@@ -622,12 +659,29 @@ function ski(sim: Sim, g: Guest, dt: number): void {
   const sway = Math.sin(g.phase);
   const lane = (((g.id * 37) % 100) / 100 - 0.5) * run.width * 0.36;
   const fade = clamp(Math.min(g.s, info.length - g.s) / 14, 0, 1);
-  const offset = (sway * run.width * (0.24 - 0.08 * g.skill) + lane) * fade;
+  let offset = (sway * run.width * (0.24 - 0.08 * g.skill) + lane) * fade;
+  const ride = rideFeatures(sim, g, run, prev);
+  g.air = 0;
+  if (ride) {
+    offset = lerp(offset, ride.off, ride.pull);
+    g.air = ride.air * ride.pull;
+  }
   g.x = at.x - at.dz * offset;
   g.z = at.z + at.dx * offset;
-  const turn = Math.cos(g.phase) * 0.75 * fade;
+  const turn = Math.cos(g.phase) * 0.75 * fade * (ride ? 1 - ride.pull * 0.85 : 1);
   g.heading = Math.atan2(at.dx - at.dz * turn, at.dz + at.dx * turn);
 
+  if (ride?.landed) {
+    if (sim.rng.chance(crashChance(ride.landed, g.skill, run.quality))) {
+      g.hit = undefined;
+      g.air = 0;
+      injure(sim, g, run, info);
+      return;
+    }
+    const type = FEATURES[ride.landed.type];
+    g.happy += Math.min(1.4, type.fun * 0.4);
+    if (type.fun >= 3 && sim.rng.chance(0.12)) think(sim, g, 'bigTrick', `Landed the ${type.name.toLowerCase()} on ${run.name}`);
+  }
   if (rollInjury(sim, g, run, info, over, density, dt)) return;
 
   for (const stop of info.stops) {
@@ -688,9 +742,11 @@ function finishRun(sim: Sim, g: Guest, run: Run, share: number): void {
   fun += powder * 0.7;
   const density = info.skiers / Math.max(1, (info.length * run.width) / 1000);
   fun -= Math.max(0, density - 2.4) * 0.07;
-  if (run.park && g.skill > 0.35 && g.skill < 0.9) {
-    fun += 0.14;
-    if (sim.rng.chance(0.12)) think(sim, g, 'parkFun');
+  if (run.park && g.skill > 0.35) {
+    const score = parkScore(run);
+    fun += parkPull(run, g.skill) * 0.6;
+    if (score > 0.4 && sim.rng.chance(0.12)) think(sim, g, 'parkFun');
+    else if (score < 0.05 && sim.rng.chance(0.12)) think(sim, g, 'emptyPark');
   }
   const seen = g.recent.filter((r) => r === run.id).length;
   fun -= Math.min(0.24, seen * 0.06);

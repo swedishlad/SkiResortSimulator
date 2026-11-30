@@ -157,6 +157,7 @@ h3 { font-size: 17px; font-weight: 700; margin-top: 8px; }
 .upgrade small, .option small, .save small { color: var(--ink-2); font-size: 12px; }
 .upgrade:hover:not(:disabled), .option:hover, .save:hover:not(:disabled) { border-color: var(--orange); }
 .upgrade:disabled { opacity: 0.55; }
+.upgrade.picked { border-color: var(--orange); box-shadow: inset 0 0 0 1.5px var(--orange); }
 .price { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; font-size: 13px; }
 .slider { display: flex; flex-direction: column; gap: 1px; }
 .slider-track { position: relative; display: block; }

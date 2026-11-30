@@ -167,7 +167,7 @@ export class Actors {
           y = line.y(s) - 5.7;
         }
       } else {
-        y = this.surface(x, z);
+        y = this.surface(x, z) + (g.state === 'skiing' ? g.air ?? 0 : 0);
         if (g.state === 'injured') lean = Math.PI / 2;
       }
       g.y = y;

@@ -81,9 +81,15 @@ export class GroundPaint {
       c.setLineDash([]);
       c.globalAlpha = 1;
 
+      if (run.park) {
+        // An orange inner edge marks a terrain park.
+        c.strokeStyle = '#f2672a';
+        c.lineWidth = w;
+        c.stroke(path);
+      }
       c.lineCap = 'round';
       c.strokeStyle = surfaceColor(run.quality, run.depth);
-      c.lineWidth = w;
+      c.lineWidth = run.park ? w - 2 * SCALE : w;
       c.stroke(path);
 
       if (run.depth < MIN_DEPTH + 10) {
@@ -104,24 +110,6 @@ export class GroundPaint {
         c.setLineDash([]);
         c.globalAlpha = 1;
       }
-      if (run.park) this.parkFeatures(info.path, run.width);
-    }
-  }
-
-  private parkFeatures(path: readonly { x: number; z: number; s: number }[], width: number): void {
-    const c = this.ctx;
-    for (let i = 5; i < path.length - 4; i += 7) {
-      const a = path[i];
-      const b = path[i + 1];
-      const ang = Math.atan2(b.z - a.z, b.x - a.x);
-      c.save();
-      c.translate(px(a.x), px(a.z));
-      c.rotate(ang);
-      c.fillStyle = 'rgba(150,178,205,0.9)';
-      c.fillRect(-3 * SCALE, -width * 0.28 * SCALE, 6 * SCALE, width * 0.56 * SCALE);
-      c.fillStyle = '#f2672a';
-      c.fillRect(-3 * SCALE, -width * 0.28 * SCALE, 1.2 * SCALE, width * 0.56 * SCALE);
-      c.restore();
     }
   }
 }

@@ -263,6 +263,18 @@ export function terminalModel(type: LiftTypeId, top: boolean): LowPoly {
   return m;
 }
 
+/** An unloading deck straddling the line, with a hut beside it. */
+export function midStationModel(type: LiftTypeId, gauge: number): LowPoly {
+  const m = new LowPoly();
+  if (type === 'carpet') return m.box(5, 10, 4, 0, -9.6, 0, STONE_DARK);
+  m.box(gauge * 2 + 8, 12, 9, 0, -11.8, 0, STONE_DARK);
+  for (const x of [-gauge - 2.4, gauge + 2.4]) m.box(0.9, 10.2, 0.9, x, 0, 0, STEEL_DARK);
+  m.box(gauge * 2 + 6.5, 0.9, 1.4, 0, 9.4, 0, STEEL, { top: ROOF_SNOW });
+  m.box(3.4, 3.6, 3.4, gauge + 5.6, 0, 0, WOOD).gable(4.4, 1.6, 4.6, gauge + 5.6, 3.6, 0, ROOF_SNOW, WOOD);
+  m.box(0.3, 4.4, 0.3, -gauge - 4, 0, 4, STEEL).box(2.4, 1.2, 0.2, -gauge - 4, 3.4, 4, '#f2672a');
+  return m;
+}
+
 // --- People and machines -----------------------------------------------------------------------
 
 /** Two parts: the jacket takes the instance colour, the rest keeps its own. */
