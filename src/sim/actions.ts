@@ -1,5 +1,5 @@
 import {
-  BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, LOAN_STEP, PARK_COST, RUN_COST_PER_AREA, SNOWMAKING_COST_PER_UNIT,
+  BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, LOAN_STEP, MAX_MIDWAYS, PARK_COST, RUN_COST_PER_AREA, SNOWMAKING_COST_PER_UNIT,
   type BuildingTypeId, type LiftTypeId, type Rating,
 } from './config';
 import { planArrivals } from './days';
@@ -40,7 +40,7 @@ export function runStartAt(sim: Sim, p: Vec2): string | null {
   if (start.lifts.length > 0) {
     const lift = sim.liftById.get(start.lifts[0])!;
     const mid = (lift.mids ?? []).some((m) => dist(m, p) < dist(lift.top, p));
-    return `${mid ? 'mid-station' : 'top'} of ${lift.name}`;
+    return `${mid ? 'midway station' : 'top'} of ${lift.name}`;
   }
   if (start.run) return `junction on ${sim.runById.get(start.run.id)!.name}`;
   return null;
@@ -50,6 +50,7 @@ export function runEndAt(sim: Sim, p: Vec2): string | null {
   const end = findEnd(p, sim.net.home, sim.state.lifts, sim.net.runs, widthsOf(sim));
   if (end.home) return 'base lodge';
   if (end.lifts.length > 0) return `bottom of ${sim.liftById.get(end.lifts[0])!.name}`;
+  if (end.mids.length > 0) return `midway station of ${sim.liftById.get(end.mids[0].lift)!.name}`;
   if (end.run) return `merges into ${sim.runById.get(end.run.id)!.name}`;
   return null;
 }
@@ -233,9 +234,10 @@ export function planExtension(sim: Sim, lift: Lift, top: Vec2): Plan & { length:
   const length = dist(lift.base, top);
   const added = length - dist(lift.base, lift.top);
   const vertical = sim.height(top) - sim.height(lift.top);
-  // New line, plus rebuilding the old top as a mid-station.
+  // New line, plus rebuilding the old top as a midway station.
   const cost = Math.round((t.costPerUnit * added * 1.1 + t.baseCost * 0.3) / 50) * 50;
   const result = (p: Plan) => ({ ...p, length, added, vertical });
+  if ((lift.mids?.length ?? 0) >= MAX_MIDWAYS) return result(no(`A lift can have at most ${MAX_MIDWAYS} midway stations`, cost));
   if (added < 40) return result(no('Extend it at least 40 m', cost));
   if (length > t.maxLength) return result(no(`A ${t.name.toLowerCase()} can be at most ${t.maxLength} m. Upgrade it to go further`, cost));
   if (!inBounds(top)) return result(no('Too close to the edge of the map', cost));
@@ -313,6 +315,7 @@ export function planBuilding(sim: Sim, type: BuildingTypeId, p: Vec2): Plan {
   for (const l of sim.state.lifts) {
     if ([l.base, ...stationsOf(l)].some((q) => dist(q, p) < t.radius + 10)) return no(`Too close to ${l.name}`, tier.cost);
     if (segmentDistance(p, l.base, l.top).d < t.radius * 0.5) return no(`Under the ${l.name} line`, tier.cost);
+    if ((l.mids ?? []).some((q) => dist(q, p) < t.radius + 24)) return no(`Blocks the midway line for ${l.name}`, tier.cost);
     const dir = sim.net.lifts.get(l.id)!.dir;
     const back = { x: l.base.x - dir.x * 48, z: l.base.z - dir.z * 48 };
     if (segmentDistance(p, l.base, back).d < t.radius * 0.8 + 5) return no(`Blocks the line for ${l.name}`, tier.cost);

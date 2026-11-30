@@ -3,19 +3,20 @@ import {
   type Plan, type RunPlan,
 } from './sim/actions';
 import {
-  BUILDING_TYPES, LIFT_TYPES, RATINGS, RUN_WIDTHS, type BuildingTypeId, type LiftTypeId, type Rating,
+  BUILDING_TYPES, LIFT_TYPES, MAX_MIDWAYS, RATINGS, RUN_WIDTHS, type BuildingTypeId, type LiftTypeId, type Rating,
 } from './sim/config';
-import { dist, nearestOnPath, type Vec2 } from './sim/geometry';
+import { dist, nearestOnPath, segmentDistance, type Vec2 } from './sim/geometry';
 import { FEATURES, addFeature, planFeature, removeFeature, snapFeature, type FeatureTypeId, type ParkFeature } from './sim/park';
 import { samplePath, stationsOf } from './sim/network';
 import { loadGame, newGame, serialize, type Sim } from './sim/sim';
+import type { Lift } from './sim/types';
 import type { World, Selection } from './render/world';
 
 export type Tool =
   | { kind: 'none' }
   | { kind: 'run'; points: Vec2[]; rating: Rating | null; width: number }
   | { kind: 'lift'; type: LiftTypeId; base: Vec2 | null }
-  | { kind: 'extend'; liftId: number }
+  | { kind: 'extend'; liftId: number | null }
   | { kind: 'park'; runId: number; feature: FeatureTypeId | 'remove'; rot: number }
   | { kind: 'building'; type: BuildingTypeId; rot: number };
 
@@ -218,6 +219,7 @@ export class Game {
     this.pendingTap = null;
     this.world.clearPreview();
     if (tool.kind !== 'none') this.select(null);
+    this.world.selection = this.selection;
     if (tool.kind === 'run') {
       this.setSlope(true);
       this.refreshRun();
@@ -256,12 +258,37 @@ export class Game {
     this.setTool({ kind: 'lift', type, base: null });
   }
 
-  startExtend(liftId: number): void {
+  /** Without a lift, the next click chooses one. */
+  startExtend(liftId: number | null): void {
+    this.buildMenu = null;
+    if (liftId === null) {
+      this.setTool({ kind: 'extend', liftId: null });
+      return;
+    }
     const lift = this.sim.liftById.get(liftId);
     if (!lift) return;
+    if ((lift.mids?.length ?? 0) >= MAX_MIDWAYS) {
+      this.say(`${lift.name} already has ${MAX_MIDWAYS} midway stations`, 'bad');
+      return;
+    }
     this.setTool({ kind: 'extend', liftId });
     const info = this.sim.net.lifts.get(liftId)!;
     this.world.rig.flyTo({ x: lift.top.x + info.dir.x * 60, z: lift.top.z + info.dir.z * 60 }, 480);
+  }
+
+  private liftUnder(x: number, y: number, p: Vec2): Lift | null {
+    const sel = this.world.pick(this.sim, x, y);
+    if (sel?.kind === 'lift') return this.sim.liftById.get(sel.id) ?? null;
+    let best: Lift | null = null;
+    let bestD = 26;
+    for (const l of this.sim.state.lifts) {
+      const d = segmentDistance(p, l.base, l.top).d;
+      if (d < bestD) {
+        bestD = d;
+        best = l;
+      }
+    }
+    return best;
   }
 
   startPark(runId: number): void {
@@ -416,6 +443,11 @@ export class Game {
       return { x: l.base.x - d.z * k, z: l.base.z + d.x * k };
     })).filter((p) => this.sim.height(p) < this.sim.height(starts[0]) - 10)
       .sort((a, b) => dist(a, lift.base) - dist(b, lift.base)).slice(0, 6);
+    // A run can also end at a midway station lower on the same lift.
+    for (const mid of lift.mids ?? []) {
+      if (this.sim.height(mid) > this.sim.height(starts[0]) - 10) continue;
+      for (const k of [24, -24]) ends.unshift({ x: mid.x - line.dir.z * k, z: mid.z + line.dir.x * k });
+    }
     let best: { points: Vec2[]; score: number } | null = null;
     for (const start of starts) {
       for (const to of ends) {
@@ -552,8 +584,14 @@ export class Game {
     }
     if (t.kind === 'park') this.hoverPark(this.hover);
     if (t.kind === 'lift') this.hoverLift(t);
-    if (t.kind === 'extend') {
-      const lift = this.sim.liftById.get(t.liftId);
+    if (t.kind === 'extend' && t.liftId === null) {
+      const lift = this.liftUnder(x, y, this.hover);
+      this.world.selection = lift && { kind: 'lift', id: lift.id };
+      const full = lift && (lift.mids?.length ?? 0) >= MAX_MIDWAYS;
+      this.tip.lines = lift ? [lift.name, full ? `Already has ${MAX_MIDWAYS} midway stations` : 'Click to extend it'] : ['Click the lift to extend'];
+      this.tip.tone = full ? 'bad' : lift ? 'ok' : 'info';
+    } else if (t.kind === 'extend') {
+      const lift = this.sim.liftById.get(t.liftId!);
       if (!lift) return;
       const top = extensionTop(this.sim, lift, this.hover);
       const plan = planExtension(this.sim, lift, top);
@@ -593,7 +631,7 @@ export class Game {
     const g = this.world.pickGround(x, y);
     if (!g) return;
     let p: Vec2 = { x: g.x, z: g.z };
-    if (this.touching && (t.kind === 'building' || t.kind === 'extend' || t.kind === 'park' || (t.kind === 'lift' && t.base))) {
+    if (this.touching && (t.kind === 'building' || (t.kind === 'extend' && t.liftId !== null) || t.kind === 'park' || (t.kind === 'lift' && t.base))) {
       const last = this.pendingTap;
       const at = last && this.world.project(last.x, this.world.terrain.surface(last.x, last.z), last.z);
       if (!last || !at || Math.hypot(at.x - x, at.y - y) > 40) {
@@ -635,15 +673,18 @@ export class Game {
       this.select({ kind: 'lift', id: result.id });
     } else if (t.kind === 'park') {
       this.clickPark(p);
+    } else if (t.kind === 'extend' && t.liftId === null) {
+      const lift = this.liftUnder(x, y, p);
+      if (lift) this.startExtend(lift.id);
     } else if (t.kind === 'extend') {
-      const lift = this.sim.liftById.get(t.liftId);
+      const lift = this.sim.liftById.get(t.liftId!);
       if (!lift) return;
       const plan = extendLift(this.sim, lift, extensionTop(this.sim, lift, p));
       if (!plan.ok) {
         this.say(plan.reason, 'bad');
         return;
       }
-      this.say(`${lift.name} extended. Its old top is now a mid-station`);
+      this.say(`${lift.name} extended. Its old top is now a midway station`);
       this.setTool({ kind: 'none' });
       this.select({ kind: 'lift', id: lift.id });
     } else {

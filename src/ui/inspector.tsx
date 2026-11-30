@@ -5,10 +5,10 @@ import {
   setRunRating, snowmakingCost, upgradeBuilding, upgradeLift, upgradePlan, type Plan,
 } from '../sim/actions';
 import {
-  BUILDING_TYPES, LIFT_TYPES, MIN_DEPTH, PARK_COST, RATINGS, type BuildingTier, type Rating,
+  BUILDING_TYPES, LIFT_TYPES, MAX_MIDWAYS, MIN_DEPTH, PARK_COST, RATINGS, type BuildingTier, type Rating,
 } from '../sim/config';
 import { skillLabel } from '../sim/guests';
-import { liftCapacity } from '../sim/lifts';
+import { lineLength, liftCapacity } from '../sim/lifts';
 import { guestName } from '../sim/names';
 import { buildingsNear, stationsOf } from '../sim/network';
 import { FEATURES, parkScore } from '../sim/park';
@@ -101,20 +101,21 @@ function LiftCard({ game, lift }: { game: Game; lift: Lift }) {
         <Switch on={lift.open} label="Open" onChange={() => { setLiftOpen(sim, lift, !lift.open); game.notify(); }} />
       </div>
       <div class="tiles">
-        <Tile label="In line" value={String(lift.queue.length)} tone={lift.queue.length > liftCapacity(lift) * 25 ? 'bad' : undefined} />
+        <Tile label="In line" value={String(lineLength(lift))} tone={lineLength(lift) > liftCapacity(lift) * 25 ? 'bad' : undefined} />
         <Tile label="Average wait" value={waitLabel(wait)} tone={wait > 22 ? 'bad' : undefined} />
         <Tile label="Rides today" value={String(lift.ridesToday)} />
       </div>
       <dl class="facts">
         <dt>Capacity</dt><dd>{Math.round(liftCapacity(lift) * 100)} guests an hour</dd>
         <dt>Ride</dt><dd>{waitLabel(info.length / type.speed)}, {Math.round(info.topY - info.baseY)} m up</dd>
-        <dt>Stations</dt><dd>{info.stations.length === 1 ? 'Top only' : `${info.stations.length - 1} mid, 1 top`}</dd>
+        <dt>Midway stations</dt><dd>{info.stations.length - 1} of {MAX_MIDWAYS}</dd>
+        {(lift.mids ?? []).map((_, i) => <Fragment key={i}><dt>Waiting at midway {i + 1}</dt><dd>{lift.midQueues?.[i]?.length ?? 0}</dd></Fragment>)}
         <dt>Runs reached</dt><dd>{info.reach.length}</dd>
         <dt>Wind limit</dt><dd>{type.windLimit} km/h (now {sim.state.weather.wind})</dd>
       </dl>
       <Meter label="Condition" value={lift.condition} />
       {info.stations[info.stations.length - 1].runs.length === 0 && <p class="callout">No run starts at the top yet, so nobody will ride that far unless another lift begins there.</p>}
-      <button class="btn" onClick={() => game.startExtend(lift.id)}>Extend this lift uphill</button>
+      <button class="btn" disabled={info.stations.length > MAX_MIDWAYS} onClick={() => game.startExtend(lift.id)}>{info.stations.length > MAX_MIDWAYS ? 'Fully extended' : 'Extend this lift uphill'}</button>
       <button class="btn" disabled={lift.condition > 97} onClick={() => act(game, overhaulLift(sim, lift), 'Overhauled')}>Overhaul {money(overhaulCost(lift))}</button>
       {ups.length > 0 && <h3>Upgrade</h3>}
       <div class="upgrades">

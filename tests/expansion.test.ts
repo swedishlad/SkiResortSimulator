@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPark, demolish, extendLift, extensionTop, planExtension } from '../src/sim/actions';
+import { addPark, buildRun, demolish, extendLift, extensionTop, planExtension, planRun, suggestRoute, upgradeLift } from '../src/sim/actions';
 import { LIFT_TYPES } from '../src/sim/config';
 import { dist, type Vec2 } from '../src/sim/geometry';
 import { runAppeal } from '../src/sim/guests';
@@ -36,6 +36,32 @@ function extendable(): { sim: Sim; top: Vec2 } {
   throw new Error('no mountain allows an extension');
 }
 
+/** A lift with a run from its new top that ends at the midway, so people can lap the upper half. */
+function midwayLap(): { sim: Sim; lift: Lift; upper: Run } {
+  for (const seed of ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'vale', 'k1', 'k2']) {
+    const sim = opened(seed);
+    const lift = sim.state.lifts[0];
+    const top = furthest(sim, lift);
+    if (!top || !extendLift(sim, lift, top).ok) continue;
+    const dir = sim.net.lifts.get(lift.id)!.dir;
+    const mid = lift.mids![0];
+    for (const k of [24, -24, 34, -34]) {
+      const from = { x: top.x - dir.z * k + dir.x * 6, z: top.z + dir.x * k + dir.z * 6 };
+      const to = { x: mid.x - dir.z * k, z: mid.z + dir.x * k };
+      for (const rating of [0, 1, 2, 3] as const) {
+        const route = suggestRoute(sim, from, to, rating);
+        if (!route || !planRun(sim, route, 22).ok) continue;
+        const run = buildRun(sim, route, planRun(sim, route, 22).profile.suggested, 22);
+        if ('reason' in run) continue;
+        sim.state.reputation = 75;
+        sim.state.satisfaction = 75;
+        return { sim, lift, upper: run };
+      }
+    }
+  }
+  throw new Error('no mountain allowed a midway lap');
+}
+
 describe('extending a lift', () => {
   it('is possible on most starter lifts', () => {
     const seeds = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'vale'];
@@ -55,7 +81,7 @@ describe('extending a lift', () => {
     expect(Math.abs(cross)).toBeLessThan(1e-6);
   });
 
-  it('turns the old top into a mid-station whose runs stay open', () => {
+  it('turns the old top into a midway station whose runs stay open', () => {
     const { sim, top } = extendable();
     const lift = sim.state.lifts[0];
     const oldTop = { ...lift.top };
@@ -84,6 +110,93 @@ describe('extending a lift', () => {
     playDays(sim, 6, undefined, idle);
     expect(low.descentsTotal).toBeGreaterThan(0);
     expect(high.descentsTotal).toBeGreaterThan(0);
+  });
+
+  it('lets skiers get on at the midway as well as off', () => {
+    const { sim, lift, upper } = midwayLap();
+    expect(sim.net.runs.get(upper.id)!.endMids).toHaveLength(1);
+    expect(sim.net.runs.get(upper.id)!.connected).toBe(true);
+    let waited = 0;
+    let boardedMidway = 0;
+    const seen = new Set<number>();
+    for (let d = 0; d < 3; d++) {
+      for (let i = 0; i < 1400; i++) {
+        sim.state.pendingEvent = null;
+        sim.step(0.2);
+        waited = Math.max(waited, lift.midQueues?.[0]?.length ?? 0);
+        for (const g of sim.state.guests) {
+          if (g.state === 'riding' && g.boardAt === 0 && !seen.has(g.id)) {
+            seen.add(g.id);
+            boardedMidway++;
+            // They join above the bottom and always ride to something higher.
+            const s = dist(g, lift.base);
+            expect(s).toBeGreaterThan(sim.net.lifts.get(lift.id)!.stations[0].s - 6);
+            expect(g.stop).toBeGreaterThan(0);
+          }
+        }
+      }
+    }
+    expect(boardedMidway).toBeGreaterThan(5);
+    expect(waited).toBeGreaterThan(0);
+  });
+
+  it('never seats more people on a chair than it has seats, and starves neither line', () => {
+    const { sim, lift } = midwayLap();
+    const spacing = LIFT_TYPES[lift.type].spacing;
+    const seats = LIFT_TYPES[lift.type].seats;
+    const from = { bottom: 0, midway: 0 };
+    // Crowd both lines and watch who gets on.
+    playDays(sim, 1, undefined, idle);
+    for (let i = 0; i < 90; i++) sim.step(1);
+    const crowd = sim.state.guests.filter((g) => g.state !== 'riding').slice(0, 40);
+    expect(crowd.length).toBeGreaterThan(12);
+    lift.queue = [];
+    lift.midQueues = [[]];
+    crowd.forEach((g, i) => {
+      g.state = 'queue';
+      g.goal = 'ski';
+      g.liftId = lift.id;
+      g.boardAt = i % 2 ? 0 : -1;
+      g.stop = 1;
+      g.waited = 0;
+      (i % 2 ? lift.midQueues![0] : lift.queue).push(g.id);
+    });
+    const counted = new Set<number>();
+    for (let i = 0; i < 250; i++) {
+      sim.step(0.1);
+      const chairs = new Map<number, number>();
+      for (const g of sim.state.guests) {
+        if (g.state !== 'riding') continue;
+        const k = Math.round(g.boardTravel / spacing);
+        chairs.set(k, (chairs.get(k) ?? 0) + 1);
+        if (crowd.includes(g) && !counted.has(g.id)) {
+          counted.add(g.id);
+          from[g.boardAt === 0 ? 'midway' : 'bottom']++;
+        }
+      }
+      for (const n of chairs.values()) expect(n).toBeLessThanOrEqual(seats);
+    }
+    expect(from.bottom).toBeGreaterThan(2);
+    expect(from.midway).toBeGreaterThan(2);
+  });
+
+  it('stops at two midway stations', () => {
+    for (const seed of ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'vale']) {
+      const sim = opened(seed);
+      sim.state.reputation = 100;
+      const lift = sim.state.lifts[0];
+      expect(upgradeLift(sim, lift, 'quad').ok).toBe(true);
+      const dir = sim.net.lifts.get(lift.id)!.dir;
+      const next = (added: number): Vec2 => ({ x: lift.top.x + dir.x * added, z: lift.top.z + dir.z * added });
+      const grow = (): boolean => [48, 60, 75, 90, 110, 130].some((a) => extendLift(sim, lift, next(a)).ok);
+      if (!grow() || !grow()) continue;
+      expect(lift.mids).toHaveLength(2);
+      expect(planExtension(sim, lift, next(60)).reason).toContain('at most 2 midway');
+      playDays(sim, 2, undefined, idle);
+      expect(loadGame(serialize(sim)).state.lifts[0].mids).toHaveLength(2);
+      return;
+    }
+    throw new Error('no mountain allowed two extensions');
   });
 
   it('works with people on the chairs, and survives a save', () => {

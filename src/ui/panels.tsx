@@ -4,6 +4,7 @@ import { LIFT_TYPES, LOAN_RATE, LOAN_STEP, MAINTENANCE, MARKETING, MIN_DEPTH, WA
 import { dailyCosts, operatingProfit, revenue } from '../sim/days';
 import { demand, fairPrice, hotelBeds, lessonSlots, parkingSpaces, rentalSets } from '../sim/economy';
 import { THOUGHTS, skillLabel, type ThoughtKey } from '../sim/guests';
+import { lineLength } from '../sim/lifts';
 import { catCount } from '../sim/snow';
 import type { LedgerKey } from '../sim/types';
 import { money, shortMoney, type Game } from '../game';
@@ -277,7 +278,7 @@ export function TrailsPanel({ game }: { game: Game }) {
               <td><button class="link" onClick={() => { game.select({ kind: 'lift', id: l.id }); game.world.rig.flyTo(l.base, 300); }}>{l.name}</button></td>
               <td>{LIFT_TYPES[l.type].name}</td>
               <td class="num">{waitLabel(l.waitCount ? l.waitSum / l.waitCount : l.lastWait)}</td>
-              <td class="num">{l.queue.length}</td>
+              <td class="num">{lineLength(l)}</td>
               <td class="num">{Math.round(l.condition)}%</td>
               <td>
                 <Switch on={l.open} label={`${l.name} open`} onChange={() => { setLiftOpen(sim, l, !l.open); game.notify(); }} />
@@ -326,7 +327,7 @@ export function HelpPanel({ game }: { game: Game }) {
         <li>Slow rescues. Patrol huts high on the mountain cut response times.</li>
         <li>Steep runs after a big storm. Close them, or buy a patrol station to clear slides.</li>
         <li>Thaws. Snowmaking keeps low runs open.</li>
-        <li>Outgrown lifts. Extend one uphill from its panel; the old top becomes a mid-station.</li>
+        <li>Outgrown lifts. Extend one uphill from the Lifts menu; the old top becomes a midway station to get on and off at.</li>
         <li>Empty parks. Open a terrain park on a run, then fill it with rails, jumps and a half pipe.</li>
       </ul>
       <h3>Controls</h3>

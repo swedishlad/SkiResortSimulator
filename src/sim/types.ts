@@ -10,8 +10,12 @@ export interface Lift {
   type: LiftTypeId;
   base: Vec2;
   top: Vec2;
-  /** Former tops, lowest first. Guests can get off at these. Absent on lifts that were never extended. */
+  /** Former tops, lowest first: midway stations to get on or off at. Absent on lifts that were never extended. */
   mids?: Vec2[];
+  /** Lines at each midway station. */
+  midQueues?: number[][];
+  /** Fractions of seats owed to people waiting further up. */
+  held?: number[];
   open: boolean;
   condition: number;
   /** Total distance the haul rope has moved. */
@@ -78,7 +82,7 @@ export type GuestGoal = 'ski' | 'base' | 'home';
 
 export type Arrival =
   | { kind: 'hub' }
-  | { kind: 'lift'; id: number }
+  | { kind: 'lift'; id: number; at: number }
   | { kind: 'building'; id: number; use: 'food' | 'toilet' | 'rest' | 'ticket' }
   | { kind: 'run'; id: number; s: number }
   | { kind: 'exit' };
@@ -113,6 +117,8 @@ export interface Guest {
   boardTravel: number;
   /** Which station to get off at: an index into the lift's mids, or past the end for the top. */
   stop?: number;
+  /** Where they line up for a lift: -1 at the bottom, otherwise a midway index. */
+  boardAt?: number;
   phase: number;
   timer: number;
   waited: number;

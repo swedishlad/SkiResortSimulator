@@ -3,7 +3,6 @@ import { BUILDING_TYPES } from '../sim/config';
 import { dist, nearestOnPath, segmentDistance, smoothstep } from '../sim/geometry';
 import { Noise2 } from '../sim/noise';
 import { hash2, hashString } from '../sim/rng';
-import { stationsOf } from '../sim/network';
 import type { Sim } from '../sim/sim';
 import { HALF, WORLD, slopeAt } from '../sim/terrain';
 import { solid } from './lowpoly';
@@ -131,7 +130,7 @@ export class Scenery {
     for (const l of s.lifts) {
       const wide = l.type === 'single' || l.type === 'double' || l.type === 'carpet' ? 7 : 9;
       if (segmentDistance(p, l.base, l.top).d < wide) return true;
-      if (dist(l.base, p) < 26 || stationsOf(l).some((q) => dist(q, p) < 18)) return true;
+      if (dist(l.base, p) < 26 || dist(l.top, p) < 18 || (l.mids ?? []).some((q) => dist(q, p) < 28)) return true;
     }
     for (const r of runs) {
       if (p.x < r.x0 || p.x > r.x1 || p.z < r.z0 || p.z > r.z1) continue;

@@ -37,8 +37,8 @@ export class Sim {
   guestById = new Map<number, Guest>();
   liftById = new Map<number, Lift>();
   runById = new Map<number, Run>();
-  /** Per lift, how attractive it is to each of 8 skill bands. Refreshed every couple of seconds. */
-  liftAppeal = new Map<number, number[]>();
+  /** Per lift and boarding point, how attractive a ride is to each of 8 skill bands. Refreshed every couple of seconds. */
+  liftAppeal = new Map<number, number[][]>();
   appealTimer = 0;
   private listeners = new Map<SimEvent, Set<() => void>>();
   private objectiveTimer = 0;

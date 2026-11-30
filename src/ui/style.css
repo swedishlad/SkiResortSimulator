@@ -207,6 +207,7 @@ td { padding: 3px 0; vertical-align: middle; }
 .card:hover:not(:disabled) { border-color: var(--orange); }
 .card.on { border-color: var(--orange); box-shadow: inset 0 0 0 1.5px var(--orange); }
 .card:disabled { opacity: 0.5; }
+.card.extend { border-style: dashed; border-color: var(--ink-2); }
 .slope-key { position: absolute; left: 14px; bottom: 100px; padding: 8px 12px; border-radius: 9px; background: rgb(20 39 58 / 0.9); color: var(--paper); font-size: 12.5px; display: grid; gap: 2px; }
 
 /* --- Floating --- */

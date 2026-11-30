@@ -56,6 +56,7 @@ export function openDay(sim: Sim, first = false): void {
     l.waitSum = 0;
     l.waitCount = 0;
     l.queue = [];
+    l.midQueues = [];
   }
   for (const r of s.runs) {
     r.descentsToday = 0;
@@ -214,6 +215,7 @@ export function closeDay(sim: Sim): void {
   }
   for (const l of s.lifts) {
     l.queue = [];
+    l.midQueues = [];
     l.lastWait = l.waitCount > 0 ? l.waitSum / l.waitCount : 0;
   }
   s.arrivals = [];

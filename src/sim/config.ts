@@ -217,6 +217,7 @@ export const RUN_COST_PER_AREA = 0.42;
 export const SNOWMAKING_COST_PER_UNIT = 17;
 export const SNOWMAKING_NIGHT_COST_PER_UNIT = 0.42;
 export const PARK_COST = 4000;
+export const MAX_MIDWAYS = 2;
 export const START_SNAP = 46;
 export const JUNCTION_SNAP = 16;
 export const END_SNAP = 62;

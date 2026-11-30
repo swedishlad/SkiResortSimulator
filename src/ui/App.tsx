@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from 'preact/hooks';
 import {
-  BUILDING_ORDER, BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, MONTHS, OPEN, RATINGS, RUN_WIDTHS, SEASON_DAYS, WEEKDAYS,
+  BUILDING_ORDER, BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, MAX_MIDWAYS, MONTHS, OPEN, RATINGS, RUN_WIDTHS, SEASON_DAYS, WEEKDAYS,
 } from '../sim/config';
 import { operatingProfit } from '../sim/days';
 import { dayOfWeek, holiday } from '../sim/economy';
@@ -244,6 +244,13 @@ function BuildBar({ game }: { game: Game }) {
     <nav class="dock" aria-label="Build and manage">
       {menu && (
         <div class="shelf">
+          {menu === 'lifts' && (
+            <button class="card extend" onClick={() => game.startExtend(null)}>
+              <b>Extend a lift</b>
+              <small>Carry a line further uphill. Its top becomes a midway station to get on and off at.</small>
+              <span class="price">Up to {MAX_MIDWAYS} per lift</span>
+            </button>
+          )}
           {menu === 'lifts'
             ? LIFT_ORDER.map((id) => {
               const t = LIFT_TYPES[id];
@@ -391,8 +398,32 @@ function ParkTool({ game }: { game: Game }) {
 function PlaceTool({ game }: { game: Game }) {
   const t = game.tool;
   if (t.kind === 'extend') {
-    const lift = game.sim.liftById.get(t.liftId);
-    if (!lift) return null;
+    const lift = t.liftId === null ? null : game.sim.liftById.get(t.liftId);
+    if (!lift) {
+      return (
+        <section class="panel" aria-label="Extend a lift">
+          <header>
+            <h2>Extend a lift</h2>
+            <button class="icon-btn" aria-label="Cancel" onClick={() => game.setTool({ kind: 'none' })}><Icon name="close" /></button>
+          </header>
+          <div class="panel-body">
+            <p>Click a lift on the mountain, or choose one here.</p>
+            <div class="upgrades">
+              {game.sim.state.lifts.map((l) => {
+                const mids = l.mids?.length ?? 0;
+                const full = mids >= MAX_MIDWAYS;
+                return (
+                  <button key={l.id} class="upgrade" disabled={full} onClick={() => game.startExtend(l.id)}>
+                    <span><b>{l.name}</b><small>{LIFT_TYPES[l.type].name}, {Math.round(game.sim.net.lifts.get(l.id)!.length)} of {LIFT_TYPES[l.type].maxLength} m</small></span>
+                    <span class="price">{full ? 'Fully extended' : `${mids} of ${MAX_MIDWAYS} midways`}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      );
+    }
     const max = LIFT_TYPES[lift.type].maxLength;
     return (
       <section class="panel" aria-label="Extend lift">
@@ -402,7 +433,7 @@ function PlaceTool({ game }: { game: Game }) {
         </header>
         <div class="panel-body">
           <p>Click further uphill. The line carries straight on to that point.</p>
-          <p>Today's top becomes a mid-station, so its runs keep working. Guests choose which stop to get off at.</p>
+          <p>Today's top becomes a midway station where skiers get on and off. Its runs keep working, and new runs can end there too.</p>
           <p class="muted small">A {LIFT_TYPES[lift.type].name.toLowerCase()} can be up to {max} m. This one is {Math.round(game.sim.net.lifts.get(lift.id)!.length)} m.</p>
           <button class="btn" onClick={() => game.setTool({ kind: 'none' })}>Cancel</button>
         </div>

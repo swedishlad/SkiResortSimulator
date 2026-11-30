@@ -3,8 +3,8 @@ import {
 } from './config';
 import { fairPrice } from './economy';
 import { clamp, dist, lerp, type Vec2 } from './geometry';
-import { estimateWait, queueSpot, ropeMoves } from './lifts';
-import { buildingsNear, samplePath, stationsOf } from './network';
+import { allQueues, estimateWait, queueAt, queueSpot, ropeMoves } from './lifts';
+import { buildingsNear, samplePath } from './network';
 import { FEATURES, crashChance, parkPull, parkScore, rideFeatures } from './park';
 import { injure, rollInjury } from './safety';
 import type { Sim } from './sim';
@@ -82,41 +82,54 @@ export function runAppeal(sim: Sim, run: Run, skill: number): number {
   return Math.max(0.01, match * snow + powder + park - Math.max(0, density - 2.6) * 0.12);
 }
 
+/** Everywhere people can get on a lift. */
+export function boardingPoints(lift: Lift): { at: number; p: Vec2 }[] {
+  return [{ at: -1, p: lift.base }, ...(lift.mids ?? []).map((p, at) => ({ at, p }))];
+}
+
 export function refreshAppeal(sim: Sim): void {
   const s = sim.state;
   sim.liftAppeal.clear();
   for (const lift of s.lifts) {
     const info = sim.net.lifts.get(lift.id)!;
-    const row: number[] = [];
-    for (let band = 0; band < BANDS; band++) {
-      const skill = bandSkill(band);
-      const values = info.topRuns
-        .map((id) => runAppeal(sim, sim.runById.get(id)!, skill))
-        .filter((v) => v > 0)
-        .sort((a, b) => b - a);
-      if (values.length === 0) {
-        row.push(0);
-        continue;
+    const rows = boardingPoints(lift).map(({ at }) => {
+      const ahead = info.stations.slice(at + 1).flatMap((st) => st.runs);
+      const row: number[] = [];
+      for (let band = 0; band < BANDS; band++) {
+        const skill = bandSkill(band);
+        const values = ahead.map((id) => runAppeal(sim, sim.runById.get(id)!, skill)).filter((v) => v > 0).sort((a, b) => b - a);
+        if (values.length === 0) {
+          row.push(0);
+          continue;
+        }
+        const top = values.slice(0, 3);
+        const mean = top.reduce((a, b) => a + b, 0) / top.length;
+        row.push(values[0] * 0.75 + mean * 0.25 + Math.min(0.15, (info.reach.length - 1) * 0.03));
       }
-      const top = values.slice(0, 3);
-      const mean = top.reduce((a, b) => a + b, 0) / top.length;
-      row.push(values[0] * 0.75 + mean * 0.25 + Math.min(0.15, (info.reach.length - 1) * 0.03));
-    }
-    sim.liftAppeal.set(lift.id, row);
+      return row;
+    });
+    sim.liftAppeal.set(lift.id, rows);
   }
   // A lift with no runs of its own can still be worth riding to reach another lift.
   for (const lift of s.lifts) {
-    const row = sim.liftAppeal.get(lift.id)!;
-    for (const next of s.lifts) {
-      if (next.id === lift.id || !stationsOf(lift).some((t) => dist(t, next.base) <= WALK_RANGE) || !sim.liftRunning(next)) continue;
-      const nextRow = sim.liftAppeal.get(next.id)!;
-      for (let b = 0; b < BANDS; b++) row[b] = Math.max(row[b], nextRow[b] * 0.86);
+    const stations = sim.net.lifts.get(lift.id)!.stations;
+    for (const { at } of boardingPoints(lift)) {
+      const row = sim.liftAppeal.get(lift.id)![at + 1];
+      const ahead = stations.slice(at + 1);
+      for (const next of s.lifts) {
+        if (next.id === lift.id || !sim.liftRunning(next)) continue;
+        for (const b of boardingPoints(next)) {
+          if (!ahead.some((st) => dist(st.p, b.p) <= WALK_RANGE)) continue;
+          const nextRow = sim.liftAppeal.get(next.id)![b.at + 1];
+          for (let i = 0; i < BANDS; i++) row[i] = Math.max(row[i], nextRow[i] * 0.86);
+        }
+      }
     }
   }
 }
 
-function appealFor(sim: Sim, lift: Lift, skill: number): number {
-  const row = sim.liftAppeal.get(lift.id);
+function appealFor(sim: Sim, lift: Lift, skill: number, at: number): number {
+  const row = sim.liftAppeal.get(lift.id)?.[at + 1];
   return row ? row[clamp(Math.floor(skill * BANDS), 0, BANDS - 1)] : 0;
 }
 
@@ -169,9 +182,7 @@ export function removeGuest(sim: Sim, g: Guest, counted = true): void {
   }
   leaveBuilding(sim, g);
   if (g.state === 'queue') {
-    const q = sim.liftById.get(g.liftId)?.queue;
-    const i = q ? q.indexOf(g.id) : -1;
-    if (q && i >= 0) q.splice(i, 1);
+    dropFromLine(sim, g);
   }
   sim.guestById.delete(g.id);
   const i = s.guests.indexOf(g);
@@ -201,6 +212,7 @@ export function rehomeLostGuests(sim: Sim): void {
   }
   for (const lift of sim.state.lifts) {
     lift.queue = lift.queue.filter((id) => sim.guestById.get(id)?.state === 'queue');
+    lift.midQueues = lift.midQueues?.map((q) => q.filter((id) => sim.guestById.get(id)?.state === 'queue'));
   }
 }
 
@@ -215,12 +227,17 @@ function walkTo(g: Guest, p: Vec2, arrive: Guest['arrive'], stopShort = 0): void
   g.arrive = arrive;
 }
 
-export function leaveQueue(sim: Sim, g: Guest): void {
+function dropFromLine(sim: Sim, g: Guest): void {
   const lift = sim.liftById.get(g.liftId);
-  if (lift) {
-    const i = lift.queue.indexOf(g.id);
-    if (i >= 0) lift.queue.splice(i, 1);
+  if (!lift) return;
+  for (const q of allQueues(lift)) {
+    const i = q.indexOf(g.id);
+    if (i >= 0) q.splice(i, 1);
   }
+}
+
+export function leaveQueue(sim: Sim, g: Guest): void {
+  dropFromLine(sim, g);
   g.waited = 0;
   decide(sim, g, -1);
 }
@@ -273,7 +290,8 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
         const a = runAppeal(sim, run, g.skill);
         if (a <= 0) continue;
         const seen = g.recent.filter((r) => r === id).length;
-        const score = a * 3 - seen * 0.22 + sim.rng.gauss() * 0.3 + 0.4;
+        // Skiing on is the natural choice just after a ride; after a run, riding again is just as tempting.
+        const score = a * 3 - seen * 0.22 + sim.rng.gauss() * 0.3 + (atLift >= 0 ? 0.4 : 0.05) - Math.min(1.2, (lineBelow(sim, id) / (14 + 22 * g.patience)) * 0.6);
         if (score > bestScore) {
           bestScore = score;
           const first = sim.net.runs.get(id)!.path[0];
@@ -281,17 +299,20 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
         }
       }
     }
-    const d = dist(lift.base, here);
-    if (lift.id !== atLift && d <= WALK_RANGE + (atHome ? 60 : 0) && sim.liftRunning(lift)) {
-      const appeal = appealFor(sim, lift, g.skill);
+    if (lift.id === atLift || !sim.liftRunning(lift)) continue;
+    for (const b of boardingPoints(lift)) {
+      const d = dist(b.p, here);
+      if (d > WALK_RANGE + (atHome && b.at < 0 ? 60 : 0)) continue;
+      const appeal = appealFor(sim, lift, g.skill, b.at);
       if (appeal <= 0) continue;
-      const wait = estimateWait(lift) / (14 + 22 * g.patience);
-      const ride = sim.net.lifts.get(lift.id)!.length / LIFT_TYPES[lift.type].speed;
+      const wait = estimateWait(lift, b.at) / (14 + 22 * g.patience);
+      const info = sim.net.lifts.get(lift.id)!;
+      const ride = (info.length - (b.at < 0 ? 0 : info.stations[b.at].s)) / LIFT_TYPES[lift.type].speed;
       const stale = g.liftId === lift.id ? 0.14 : 0;
       const score = appeal * 3 - wait - ride / 150 - d / 140 - stale + sim.rng.gauss() * 0.3 - (atLift >= 0 ? 0.3 : 0);
       if (score > bestScore) {
         bestScore = score;
-        act = () => walkTo(g, queueSpot(sim, lift, lift.queue.length), { kind: 'lift', id: lift.id });
+        act = () => walkTo(g, queueSpot(sim, lift, queueAt(lift, b.at).length, b.at), { kind: 'lift', id: lift.id, at: b.at });
       }
     }
   }
@@ -307,13 +328,25 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
   else routeHome(sim, g, atLift);
 }
 
+/** The shortest wait, in seconds, at the lifts a run leads to. */
+function lineBelow(sim: Sim, runId: number): number {
+  let info = sim.net.runs.get(runId);
+  for (let hop = 0; hop < 4 && info?.endRun; hop++) info = sim.net.runs.get(info.endRun.id);
+  if (!info) return 0;
+  let best = Infinity;
+  for (const id of info.endLifts) best = Math.min(best, estimateWait(sim.liftById.get(id)!));
+  for (const m of info.endMids) best = Math.min(best, estimateWait(sim.liftById.get(m.lift)!, m.station));
+  return Number.isFinite(best) ? best : 0;
+}
+
 /** Picks where to get off a lift that stops at more than one place. */
-function chooseStation(sim: Sim, g: Guest, lift: Lift): number {
+function chooseStation(sim: Sim, g: Guest, lift: Lift, at: number): number {
   const stations = sim.net.lifts.get(lift.id)!.stations;
   let best = stations.length - 1;
-  if (best === 0) return 0;
+  if (at + 1 >= best) return best;
   let bestScore = -Infinity;
   stations.forEach((st, i) => {
+    if (i <= at) return;
     let score: number;
     if (g.goal !== 'ski') {
       score = -st.cost - st.s / 10;
@@ -321,8 +354,9 @@ function chooseStation(sim: Sim, g: Guest, lift: Lift): number {
       let appeal = 0;
       for (const id of st.runs) appeal = Math.max(appeal, runAppeal(sim, sim.runById.get(id)!, g.skill));
       for (const next of sim.state.lifts) {
-        if (next.id !== lift.id && dist(st.p, next.base) <= WALK_RANGE && sim.liftRunning(next)) {
-          appeal = Math.max(appeal, appealFor(sim, next, g.skill) * 0.86);
+        if (next.id === lift.id || !sim.liftRunning(next)) continue;
+        for (const b of boardingPoints(next)) {
+          if (dist(st.p, b.p) <= WALK_RANGE) appeal = Math.max(appeal, appealFor(sim, next, g.skill, b.at) * 0.86);
         }
       }
       score = appeal > 0 ? appeal * 3 + sim.rng.gauss() * 0.35 : -100 + i;
@@ -369,12 +403,19 @@ function routeHome(sim: Sim, g: Guest, atLift: number): void {
         };
       }
     }
-    const toBase = dist(lift.base, here);
-    if (toBase <= WALK_RANGE && lift.id !== atLift && sim.liftRunning(lift)) {
-      const cost = toBase / 9 + info.baseCost;
+    if (lift.id === atLift || !sim.liftRunning(lift)) continue;
+    for (const b of boardingPoints(lift)) {
+      const d = dist(b.p, here);
+      if (d > WALK_RANGE) continue;
+      const from = b.at < 0 ? 0 : info.stations[b.at].s;
+      let onward = b.at < 0 ? info.baseCost : Infinity;
+      if (b.at >= 0) {
+        for (const st of info.stations.slice(b.at + 1)) onward = Math.min(onward, (st.s - from) / LIFT_TYPES[lift.type].speed + 12 + st.cost);
+      }
+      const cost = d / 9 + onward;
       if (cost < best) {
         best = cost;
-        act = () => walkTo(g, queueSpot(sim, lift, lift.queue.length), { kind: 'lift', id: lift.id });
+        act = () => walkTo(g, queueSpot(sim, lift, queueAt(lift, b.at).length, b.at), { kind: 'lift', id: lift.id, at: b.at });
       }
     }
   }
@@ -504,15 +545,17 @@ export function stepGuests(sim: Sim, dt: number): void {
     }
   }
   for (const lift of s.lifts) {
-    for (let i = 0; i < lift.queue.length; i++) {
-      const g = sim.guestById.get(lift.queue[i]);
-      if (!g) continue;
-      const p = queueSpot(sim, lift, i);
-      const k = Math.min(1, dt * 4);
-      g.x += (p.x - g.x) * k;
-      g.z += (p.z - g.z) * k;
-      g.heading = Math.atan2(lift.top.x - g.x, lift.top.z - g.z);
-    }
+    allQueues(lift).forEach((queue, line) => {
+      for (let i = 0; i < queue.length; i++) {
+        const g = sim.guestById.get(queue[i]);
+        if (!g) continue;
+        const p = queueSpot(sim, lift, i, line - 1);
+        const k = Math.min(1, dt * 4);
+        g.x += (p.x - g.x) * k;
+        g.z += (p.z - g.z) * k;
+        g.heading = Math.atan2(lift.top.x - g.x, lift.top.z - g.z);
+      }
+    });
   }
   // Iterate over a copy: guests leave during the loop.
   for (const g of s.guests.slice()) stepGuest(sim, g, dt);
@@ -622,13 +665,14 @@ function arriveAt(sim: Sim, g: Guest): void {
       return;
     case 'lift': {
       const lift = sim.liftById.get(a.id);
-      if (!lift || !sim.liftRunning(lift)) return decide(sim, g, -1);
+      if (!lift || !sim.liftRunning(lift) || a.at >= (lift.mids?.length ?? 0)) return decide(sim, g, -1);
       // Lines that grew while walking over send the impatient elsewhere, once.
       g.state = 'queue';
       g.liftId = lift.id;
-      g.stop = chooseStation(sim, g, lift);
+      g.boardAt = a.at;
+      g.stop = chooseStation(sim, g, lift, a.at);
       g.waited = 0;
-      lift.queue.push(g.id);
+      queueAt(lift, a.at).push(g.id);
       return;
     }
     case 'run':
