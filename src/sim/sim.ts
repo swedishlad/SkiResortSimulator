@@ -113,7 +113,8 @@ export class Sim {
   liftWanted(lift: Lift): boolean {
     const s = this.state;
     if (!lift.open || lift.broken > 0 || lift.windHold || s.phase !== 'day') return false;
-    if (s.minute < 8 * 60 || s.minute > dayEnd(this) - 10) return false;
+    // Motors warm up from first thing, so a shortage shows before anyone has driven over.
+    if (s.minute > dayEnd(this) - 10) return false;
     if (!afterDusk(this) || lift.queue.length > 0) return true;
     // In the evening only lifts with something lit to ski keep turning, or ones with people still on them.
     const lit = new Set(litRuns(this).map((r) => r.id));

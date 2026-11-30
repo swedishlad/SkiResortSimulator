@@ -328,7 +328,7 @@ export function HelpPanel({ game }: { game: Game }) {
   return (
     <Panel title="How to play" onClose={() => game.openPanel(null)}>
       <h3>The loop</h3>
-      <p>Lifts carry guests up, runs bring them down. Every run starts at the top of a lift (or branches off another run) and ends at a lift, the lodge or another run. Happy guests raise your reputation, and reputation fills the parking lot.</p>
+      <p>Lifts carry guests up, runs bring them down. Every run starts at the top of a lift (or branches off another run) and ends at a lift, any lodge or another run. Happy guests raise your reputation, and reputation fills the parking lot.</p>
       <h3>Ratings matter</h3>
       <p>You choose each run's sign, and guests trust it. Put a green circle on a steep slope and beginners will get hurt; put a double black on a gentle one and experts will yawn. The slope view shows what each rating suits:</p>
       <ul class="legend">

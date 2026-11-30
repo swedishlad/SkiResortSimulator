@@ -286,6 +286,8 @@ export const START_SNAP = 46;
 export const JUNCTION_SNAP = 16;
 export const END_SNAP = 62;
 export const WALK_RANGE = 110;
+/** How far from a lodge's wall a run can stop and still count as ending there. */
+export const LODGE_SNAP = 34;
 export const BUILDING_RANGE = 130;
 export const RUN_STOP_RANGE = 52;
 

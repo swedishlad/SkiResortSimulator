@@ -6,7 +6,7 @@ import { clamp, dist, lerp, smoothstep, type Vec2 } from './geometry';
 import { lastChair } from './evening';
 import { rideTube, tubingOpen, tuberPlace } from './tubing';
 import { allQueues, estimateWait, queueAt, queueSpot, ropeMoves } from './lifts';
-import { buildingsNear, samplePath } from './network';
+import { besideLodge, buildingsNear, costFrom, samplePath } from './network';
 import { FEATURES, crashChance, parkPull, parkScore, rideFeatures } from './park';
 import { injure, rollInjury } from './safety';
 import type { Sim } from './sim';
@@ -276,8 +276,12 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
   if (s.minute > lastChair(sim)) g.goal = 'home';
 
   if (g.goal === 'home') {
+    const hotel = s.buildings.find((b) => b.type === 'hotel' && besideLodge(b, here, 60));
     if (g.tubes !== undefined) {
       walkTo(g, entryPoint(sim), { kind: 'exit' }, 2);
+    } else if (hotel) {
+      // Ski-in, ski-out; day visitors stroll down the valley road to their cars.
+      walkTo(g, g.lodger ? hotel : entryPoint(sim), { kind: 'exit' }, 2);
     } else if (atHome) {
       const exit = entryPoint(sim);
       walkTo(g, g.lodger ? hotelDoor(sim) : exit, { kind: 'exit' }, 2);
@@ -336,8 +340,24 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
       }
     }
   }
+  for (const join of passingRuns(sim, here)) {
+    const run = sim.runById.get(join.id)!;
+    const a = runAppeal(sim, run, g.skill);
+    if (a <= 0) continue;
+    const seen = g.recent.filter((r) => r === join.id).length;
+    const score = a * 3 - seen * 0.22 + sim.rng.gauss() * 0.3 - Math.min(1.2, (lineBelow(sim, join.id) / (14 + 22 * g.patience)) * 0.6);
+    if (score > bestScore) {
+      bestScore = score;
+      act = () => walkTo(g, join.p, { kind: 'run', id: join.id, s: join.s });
+    }
+  }
   if (act && bestScore > -3.2) {
     act();
+    return;
+  }
+  if (!act && dist(here, home) > 60 && s.buildings.some((b) => b.type === 'hotel' && besideLodge(b, here, 60))) {
+    // Nothing to ride from the hotel itself: walk along to the base.
+    walkTo(g, home, { kind: 'hub' }, 14);
     return;
   }
   // Either nothing is open, or every line is hopeless.
@@ -348,6 +368,18 @@ export function decide(sim: Sim, g: Guest, atLift: number): void {
   else routeHome(sim, g, atLift);
 }
 
+/** Runs that can be joined part way down from a lodge at this spot. */
+function passingRuns(sim: Sim, here: Vec2): { id: number; s: number; p: Vec2 }[] {
+  const beside = sim.state.buildings.filter((b) => besideLodge(b, here, 60)).map((b) => b.id);
+  if (beside.length === 0) return [];
+  const out: { id: number; s: number; p: Vec2 }[] = [];
+  for (const info of sim.net.runs.values()) {
+    const pass = info.passes.find((p) => beside.includes(p.buildingId));
+    if (pass && info.connected) out.push({ id: info.id, s: pass.s, p: samplePath(info.path, pass.s) });
+  }
+  return out;
+}
+
 /** The shortest wait, in seconds, at the lifts a run leads to. */
 function lineBelow(sim: Sim, runId: number): number {
   let info = sim.net.runs.get(runId);
@@ -356,6 +388,10 @@ function lineBelow(sim: Sim, runId: number): number {
   let best = Infinity;
   for (const id of info.endLifts) best = Math.min(best, estimateWait(sim.liftById.get(id)!));
   for (const m of info.endMids) best = Math.min(best, estimateWait(sim.liftById.get(m.lift)!, m.station));
+  if (info.endLodges.length > 0) {
+    const last = info.path[info.path.length - 1];
+    for (const l of sim.state.lifts) if (dist(l.base, last) <= WALK_RANGE) best = Math.min(best, estimateWait(l));
+  }
   return Number.isFinite(best) ? best : 0;
 }
 
@@ -454,6 +490,13 @@ function routeHome(sim: Sim, g: Guest, atLift: number): void {
         best = cost;
         act = () => walkTo(g, queueSpot(sim, lift, queueAt(lift, b.at).length, b.at), { kind: 'lift', id: lift.id, at: b.at });
       }
+    }
+  }
+  for (const join of passingRuns(sim, here)) {
+    const cost = dist(join.p, here) / 9 + costFrom(sim.net.runs.get(join.id)!, join.s);
+    if (cost < best) {
+      best = cost;
+      act = () => walkTo(g, join.p, { kind: 'run', id: join.id, s: join.s });
     }
   }
   if (act && Number.isFinite(best)) act();

@@ -1,11 +1,11 @@
 import {
-  BUILDING_TYPES, LIFT_ORDER, LIFT_TYPES, LOAN_STEP, MAX_MIDWAYS, PARK_COST, WILD_WIDTH, RUN_COST_PER_AREA, SNOWMAKING_COST_PER_UNIT,
+  BUILDING_TYPES, LIFT_ORDER, WALK_RANGE, LIFT_TYPES, LOAN_STEP, MAX_MIDWAYS, PARK_COST, WILD_WIDTH, RUN_COST_PER_AREA, SNOWMAKING_COST_PER_UNIT,
   type BuildingTypeId, type LiftTypeId, type Rating,
 } from './config';
 import { planArrivals } from './days';
 import { clamp, dist, nearestOnPath, segmentDistance, type Vec2 } from './geometry';
 import { liftName, runName } from './names';
-import { findEnd, findStart, profilePath, stationsOf, wildDifficulty, type PathProfile } from './network';
+import { findEnd, findStart, isLodge, profilePath, stationsOf, wildDifficulty, type PathProfile } from './network';
 import { planTubers, tubingLine } from './tubing';
 import { checkObjectives } from './objectives';
 import { newRunDepth, type Sim } from './sim';
@@ -25,6 +25,8 @@ export interface RunPlan extends Plan {
   profile: PathProfile;
   startsAt: string | null;
   endsAt: string | null;
+  /** Set when the run would end at a lodge nobody could leave. */
+  deadEnd: string | null;
 }
 
 const no = (reason: string, cost = 0): Plan => ({ ok: false, reason, cost });
@@ -49,12 +51,39 @@ export function runStartAt(sim: Sim, p: Vec2): string | null {
 }
 
 export function runEndAt(sim: Sim, p: Vec2): string | null {
-  const end = findEnd(p, sim.net.home, sim.state.lifts, sim.net.runs, widthsOf(sim));
+  const end = findEnd(p, sim.net.home, sim.state.lifts, sim.net.runs, widthsOf(sim), sim.state.buildings);
   if (end.home) return 'base lodge';
   if (end.lifts.length > 0) return `bottom of ${sim.liftById.get(end.lifts[0])!.name}`;
   if (end.mids.length > 0) return `midway station of ${sim.liftById.get(end.mids[0].lift)!.name}`;
+  if (end.lodges.length > 0) return sim.state.buildings.find((b) => b.id === end.lodges[0])!.name;
   if (end.run) return `merges into ${sim.runById.get(end.run.id)!.name}`;
   return null;
+}
+
+/** Names the lodge a run would end at if there is no lift, station, run or base within reach of it. */
+function lodgeDeadEnd(sim: Sim, p: Vec2): string | null {
+  const s = sim.state;
+  const end = findEnd(p, sim.net.home, s.lifts, sim.net.runs, widthsOf(sim), s.buildings);
+  if (end.home || end.lifts.length > 0 || end.mids.length > 0 || end.run || end.lodges.length === 0) return null;
+  const lodge = s.buildings.find((b) => b.id === end.lodges[0])!;
+  if (lodge.type === 'hotel' || dist(p, sim.net.home) <= WALK_RANGE + 40) return null;
+  if (s.lifts.some((l) => [l.base, ...stationsOf(l)].some((q) => dist(q, p) <= WALK_RANGE))) return null;
+  for (const run of s.runs) {
+    if (sim.net.runs.get(run.id)!.passes.some((x) => end.lodges.includes(x.buildingId))) return null;
+  }
+  return lodge.name;
+}
+
+/** Pulls a point clicked on a lodge out to its doorstep, on the side it was approached from. */
+export function doorstep(sim: Sim, p: Vec2, from: Vec2, width: number): Vec2 {
+  for (const b of sim.state.buildings) {
+    if (!isLodge(b) && b.type !== 'baseLodge') continue;
+    const clear = BUILDING_TYPES[b.type].radius + width * 0.3 + 2;
+    if (dist(b, p) >= clear) continue;
+    const d = dist(b, from) || 1;
+    return { x: b.x + ((from.x - b.x) / d) * clear, z: b.z + ((from.z - b.z) / d) * clear };
+  }
+  return p;
 }
 
 export function planRun(sim: Sim, points: readonly Vec2[], width: number, wild = false): RunPlan {
@@ -66,7 +95,8 @@ export function planRun(sim: Sim, points: readonly Vec2[], width: number, wild =
   const cost = wild ? 0 : Math.round((profile.length * width * RUN_COST_PER_AREA * (1 + Math.max(0, profile.steep) / 70) + 250) / 10) * 10;
   const startsAt = runStartAt(sim, points[0]);
   const endsAt = points.length >= 2 ? runEndAt(sim, points[points.length - 1]) : null;
-  const result = (p: Plan): RunPlan => ({ ...p, profile, startsAt, endsAt });
+  const deadEnd = points.length >= 2 ? lodgeDeadEnd(sim, points[points.length - 1]) : null;
+  const result = (p: Plan): RunPlan => ({ ...p, profile, startsAt, endsAt, deadEnd });
   if (points.length < 2) return result(no('Add more points', 0));
   if (!startsAt) return result(no('Start at the top of a lift or on another run', cost));
   if (points.some((p) => !inBounds(p))) return result(no('Too close to the edge of the map', cost));
@@ -80,7 +110,7 @@ export function planRun(sim: Sim, points: readonly Vec2[], width: number, wild =
     }
   }
   if (profile.length < 60) return result(no('Too short', cost));
-  if (!endsAt) return result(no('End at a lift, the lodge or another run', cost));
+  if (!endsAt) return result(no('End at a lift, a lodge or another run', cost));
   return result(afford(sim, cost));
 }
 

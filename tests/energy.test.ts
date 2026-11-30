@@ -101,6 +101,27 @@ describe('electricity', () => {
     expect(sim.liftRunning(lift)).toBe(true);
   });
 
+  it('keeps the base lift on and drops the far one when both cannot run', () => {
+    const sim = opened();
+    const far = farLift(sim);
+    connect(sim, { kind: 'lift', id: far.id });
+    const low = sim.state.lifts[0];
+    sim.state.hookup = 8 + Math.ceil(liftDemand(sim, low)) + 2;
+    sim.rebuild();
+    expect(sim.liftRunning(low)).toBe(true);
+    expect(sim.liftRunning(far)).toBe(false);
+  });
+
+  it('books nobody for a day when no lift can run', () => {
+    const sim = opened();
+    sim.state.hookup = 9;
+    sim.rebuild();
+    playDays(sim, 2, undefined, idle);
+    expect(sim.state.history[1].guests).toBe(0);
+    expect(sim.state.lastThoughts.nowhere ?? 0).toBe(0);
+    expect(sim.state.alerts.some((x) => x.text.startsWith('Not enough power'))).toBe(true);
+  });
+
   it('never delivers more than its sources can make', () => {
     const sim = opened();
     for (const t of ['rental', 'school', 'patrol', 'garage', 'bathroom'] as const) place(sim, t, sim.net.home);

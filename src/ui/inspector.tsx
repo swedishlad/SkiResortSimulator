@@ -159,6 +159,7 @@ function RunCard({ game, run }: { game: Game; run: Run }) {
         <span class={status === 'Open' ? 'good' : 'bad'}>{status}</span>
         <Switch on={run.open} label="Open" onChange={() => { setRunOpen(sim, run, !run.open); game.notify(); }} />
       </div>
+      {!info.connected && info.endLodges.length > 0 && <p class="callout bad">It ends at a lodge with no way on. Put a lift nearby, or another run going past.</p>}
       <RatingPicker value={run.rating} suggested={Math.min(3, Math.floor(info.difficulty)) as Rating} min={run.wild ? 2 : 0} onPick={(r) => { setRunRating(sim, run, r); game.notify(); }} />
       {gap > 0.75 && <p class="callout bad">This skis like a {RATINGS[Math.min(3, Math.floor(info.difficulty)) as Rating].name.toLowerCase()}. Guests who trust the sign will get hurt, and may sue.</p>}
       {gap < -0.95 && <p class="callout">This is much easier than its sign. The skiers it attracts will be bored.</p>}

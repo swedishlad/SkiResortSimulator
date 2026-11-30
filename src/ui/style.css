@@ -270,6 +270,7 @@ td { padding: 3px 0; vertical-align: middle; }
   .sys { margin-left: auto; }
   .left { top: 142px; left: 8px; width: 180px; }
   .toast { top: 146px; }
+  .slope-key { top: 142px; right: 8px; bottom: auto; left: auto; }
   .alert:nth-child(n + 3) { display: none; }
   .right { top: auto; left: 8px; right: 8px; bottom: 86px; width: auto; max-height: 52vh; }
   .right .panel { max-height: 52vh; }

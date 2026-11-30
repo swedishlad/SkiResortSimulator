@@ -351,7 +351,7 @@ function RunTool({ game }: { game: Game }) {
         <button class="icon-btn" aria-label="Cancel" onClick={() => game.setTool({ kind: 'none' })}><Icon name="close" /></button>
       </header>
       <div class="panel-body">
-        <p>{t.points.length === 0 ? 'Click inside an orange ring at the top of a lift, or on an existing run.' : plan?.endsAt ? `Ends at ${plan.endsAt}.` : 'Click your way downhill to a lift, the lodge or another run.'}</p>
+        <p>{t.points.length === 0 ? 'Click inside an orange ring at the top of a lift, or on an existing run.' : plan?.endsAt ? `Ends at ${plan.endsAt}.` : 'Click your way downhill to a lift, any lodge or another run.'}</p>
         <div class="choice" role="radiogroup" aria-label="Kind of run">
           <button role="radio" aria-checked={!t.wild} class={t.wild ? '' : 'on'} onClick={() => { t.wild = false; t.rating = null; game.refreshRun(); }}>Trail<small>Cut and groomed</small></button>
           <button role="radio" aria-checked={t.wild} class={t.wild ? 'on' : ''} onClick={() => { t.wild = true; t.rating = null; game.refreshRun(); }}>Off-piste<small>Free, for experts</small></button>
@@ -372,6 +372,7 @@ function RunTool({ game }: { game: Game }) {
           </dl>
         )}
         {plan && !plan.ok && <p class="callout">{plan.reason}</p>}
+        {plan?.ok && plan.deadEnd && <p class="callout bad">Guests have no way on from {plan.deadEnd} yet, so nobody will ski this. Put a lift nearby, or another run going past it.</p>}
         <div class="row">
           <button class="btn" disabled={t.points.length === 0} onClick={() => game.undoPoint()}><Icon name="undo" /> Undo</button>
           <button class="btn" onClick={() => game.autoRoute()}><Icon name="route" /> Find a route</button>

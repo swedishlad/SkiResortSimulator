@@ -1,5 +1,6 @@
 import {
-  BUILDING_RANGE, END_SNAP, JUNCTION_SNAP, LIFT_TYPES, RATING_LIMITS, RUN_STOP_RANGE, START_SNAP, WALK_RANGE,
+  BUILDING_RANGE, BUILDING_TYPES, END_SNAP, JUNCTION_SNAP, LIFT_TYPES, LODGE_SNAP, RATING_LIMITS, RUN_STOP_RANGE, START_SNAP,
+  WALK_RANGE,
   type Rating,
 } from './config';
 import { clamp, dist, nearestOnPath, smoothPath, type Vec2 } from './geometry';
@@ -33,6 +34,10 @@ export interface RunInfo extends PathProfile {
   startRun: { id: number; s: number } | null;
   endLifts: number[];
   endMids: { lift: number; station: number }[];
+  /** Mountain lodges and hotels it stops beside. */
+  endLodges: number[];
+  /** Lodges and hotels it goes past, where people can join it. */
+  passes: { s: number; buildingId: number }[];
   endRun: { id: number; s: number } | null;
   endHome: boolean;
   branches: { s: number; runId: number }[];
@@ -151,6 +156,21 @@ export function homeOf(state: GameState): Vec2 {
   return lodge ? { x: lodge.x, z: lodge.z } : { x: 0, z: 0 };
 }
 
+/** Lodges other than the base lodge, which is home and handled separately. */
+export function isLodge(b: Building): boolean {
+  return b.type === 'lodge' || b.type === 'hotel';
+}
+
+export function besideLodge(b: Building, p: Vec2, slack = LODGE_SNAP): boolean {
+  return isLodge(b) && dist(b, p) <= BUILDING_TYPES[b.type].radius + slack;
+}
+
+/** Seconds home for someone joining a run part way down. */
+export function costFrom(info: RunInfo, s: number): number {
+  const frac = 1 - s / Math.max(1, info.length);
+  return info.homeCost * (0.3 + 0.7 * frac);
+}
+
 /** Where a run starting at p would attach. */
 export function findStart(
   p: Vec2, lifts: readonly Lift[], runs: ReadonlyMap<number, { path: PathSample[]; length: number }>, widths: ReadonlyMap<number, number>, skip = -1,
@@ -172,25 +192,34 @@ export function findStart(
 }
 
 export function findEnd(
-  p: Vec2, home: Vec2, lifts: readonly Lift[], runs: ReadonlyMap<number, { path: PathSample[]; length: number }>, widths: ReadonlyMap<number, number>, skip = -1,
-): { home: boolean; lifts: number[]; mids: { lift: number; station: number }[]; run: { id: number; s: number } | null } {
+  p: Vec2, home: Vec2, lifts: readonly Lift[], runs: ReadonlyMap<number, { path: PathSample[]; length: number }>, widths: ReadonlyMap<number, number>, buildings: readonly Building[], skip = -1,
+): { home: boolean; lifts: number[]; mids: { lift: number; station: number }[]; lodges: number[]; run: { id: number; s: number } | null } {
   const atHome = dist(p, home) <= END_SNAP + 15;
   const near = lifts.filter((l) => dist(l.base, p) <= END_SNAP).map((l) => l.id);
   const mids = lifts.flatMap((l) => (l.mids ?? []).map((m, station) => ({ lift: l.id, station, d: dist(m, p) })))
     .filter((m) => m.d <= END_SNAP).map(({ lift, station }) => ({ lift, station }));
   let run: { id: number; s: number } | null = null;
+  let lodges = buildings.filter((b) => besideLodge(b, p)).map((b) => b.id);
   if (!atHome && near.length === 0 && mids.length === 0) {
     let best = Infinity;
+    let onto = false;
     for (const [id, info] of runs) {
       if (id === skip) continue;
       const hit = nearestOnPath(p, info.path);
-      if (hit.d < (widths.get(id) ?? 20) / 2 + JUNCTION_SNAP && hit.d < best && hit.s < info.length - 8) {
+      const half = (widths.get(id) ?? 20) / 2;
+      if (hit.d < half + JUNCTION_SNAP && hit.d < best && hit.s < info.length - 8) {
         best = hit.d;
+        onto = hit.d <= half + 3;
         run = { id, s: hit.s };
       }
     }
+    // Finishing right on another run is a merge, even with a lodge next to it.
+    if (run && lodges.length > 0) {
+      if (onto) lodges = [];
+      else run = null;
+    }
   }
-  return { home: atHome, lifts: near, mids, run };
+  return { home: atHome, lifts: near, mids, lodges, run };
 }
 
 export function buildNetwork(state: GameState, terrain: Terrain): Network {
@@ -202,7 +231,7 @@ export function buildNetwork(state: GameState, terrain: Terrain): Network {
     if (run.wild) profile.difficulty = wildDifficulty(profile.difficulty);
     widths.set(run.id, run.width);
     runs.set(run.id, {
-      ...profile, id: run.id, startLifts: [], startRun: null, endLifts: [], endMids: [], endRun: null, endHome: false,
+      ...profile, id: run.id, startLifts: [], startRun: null, endLifts: [], endMids: [], endLodges: [], passes: [], endRun: null, endHome: false,
       branches: [], stops: [], homeCost: Infinity, connected: false, skiers: 0,
     });
   }
@@ -233,10 +262,16 @@ export function buildNetwork(state: GameState, terrain: Terrain): Network {
       nearest.runs.push(info.id);
     }
     if (start.run) runs.get(start.run.id)!.branches.push({ s: start.run.s, runId: info.id });
-    const end = findEnd(last, home, state.lifts, runs, widths, info.id);
+    const end = findEnd(last, home, state.lifts, runs, widths, state.buildings, info.id);
     info.endHome = end.home;
     info.endLifts = end.lifts;
     info.endMids = end.mids;
+    info.endLodges = end.lodges;
+    for (const b of state.buildings) {
+      if (!isLodge(b)) continue;
+      const hit = nearestOnPath(b, info.path);
+      if (hit.d < RUN_STOP_RANGE + (widths.get(info.id) ?? 20) / 2 && hit.s > 8 && hit.s < info.length - 40) info.passes.push({ s: hit.s, buildingId: b.id });
+    }
     info.endRun = end.run;
     for (const b of state.buildings) {
       if (!servesGuests(b)) continue;
@@ -254,12 +289,20 @@ export function buildNetwork(state: GameState, terrain: Terrain): Network {
 
   // A run counts only if guests can both get to its top and get out of its bottom.
   const fed = new Set<number>();
+  const onward = (info: RunInfo): number[] => {
+    const out = info.branches.map((b) => b.runId);
+    if (info.endRun) out.push(info.endRun.id);
+    if (info.endLodges.length > 0) {
+      for (const other of runs.values()) {
+        if (other.id !== info.id && other.passes.some((p) => info.endLodges.includes(p.buildingId))) out.push(other.id);
+      }
+    }
+    return out;
+  };
   const visit = (id: number) => {
     if (fed.has(id)) return;
     fed.add(id);
-    const info = runs.get(id)!;
-    for (const b of info.branches) visit(b.runId);
-    if (info.endRun) visit(info.endRun.id);
+    for (const next of onward(runs.get(id)!)) visit(next);
   };
   for (const lift of lifts.values()) for (const id of lift.topRuns) visit(id);
   for (const info of runs.values()) info.connected = fed.has(info.id) && Number.isFinite(info.homeCost);
@@ -269,9 +312,7 @@ export function buildNetwork(state: GameState, terrain: Terrain): Network {
     const walk = (id: number) => {
       if (seen.has(id)) return;
       seen.add(id);
-      const info = runs.get(id)!;
-      for (const b of info.branches) walk(b.runId);
-      if (info.endRun) walk(info.endRun.id);
+      for (const next of onward(runs.get(id)!)) walk(next);
     };
     for (const id of lift.topRuns) walk(id);
     lift.reach = [...seen];
@@ -349,6 +390,25 @@ export function solveHomeCosts(
       let end = Infinity;
       const last = info.path[info.path.length - 1];
       if (info.endHome) end = dist(last, home) / 9;
+      if (info.endLodges.length > 0) {
+        // From a lodge: walk to a lift or station, join a run going past, or stroll home if it is close.
+        const toHome = dist(last, home);
+        const hotel = state.buildings.some((b) => b.type === 'hotel' && info.endLodges.includes(b.id));
+        if (hotel || toHome <= WALK_RANGE + 40) end = Math.min(end, toHome / 9);
+        for (const lift of state.lifts) {
+          const li = lifts.get(lift.id)!;
+          const d = dist(last, lift.base);
+          if (d <= WALK_RANGE) end = Math.min(end, d / 9 + li.baseCost);
+          for (const st of li.stations) {
+            const up = dist(last, st.p);
+            if (up <= WALK_RANGE) end = Math.min(end, up / 9 + st.out);
+          }
+        }
+        for (const other of runs.values()) {
+          if (other.id === info.id) continue;
+          for (const p of other.passes) if (info.endLodges.includes(p.buildingId)) end = Math.min(end, 6 + costFrom(other, p.s));
+        }
+      }
       for (const m of info.endMids) {
         const st = lifts.get(m.lift)!.stations[m.station];
         end = Math.min(end, dist(last, st.p) / 9 + st.out);

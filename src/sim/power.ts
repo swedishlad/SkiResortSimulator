@@ -225,6 +225,8 @@ interface Load {
   kw: number;
   /** Lower is kept on longer. */
   rank: number;
+  /** Breaks ties within a rank, lowest first. */
+  order: number;
 }
 
 /** Everything that would like power now. Keys: b building, l lift, r run lights, g snow guns. */
@@ -235,19 +237,20 @@ function loads(sim: Sim, grid: Grid): Load[] {
   for (const id of grid.buildings) {
     const b = s.buildings.find((x) => x.id === id)!;
     const kw = buildingDemand(b) * (night ? 0.4 : 1);
-    if (kw > 0) out.push({ key: `b${id}`, kw, rank: b.type === 'tubing' ? 2 : 0 });
+    if (kw > 0) out.push({ key: `b${id}`, kw, rank: b.type === 'tubing' ? 2 : 0, order: kw });
   }
   for (const id of grid.lifts) {
     const lift = sim.liftById.get(id);
-    if (lift && sim.liftWanted(lift)) out.push({ key: `l${id}`, kw: liftDemand(sim, lift), rank: 1 });
+    // Lifts nearest the base stay on longest: without them nobody reaches the rest.
+    if (lift && sim.liftWanted(lift)) out.push({ key: `l${id}`, kw: liftDemand(sim, lift), rank: 1, order: dist(lift.base, sim.net.home) });
   }
   for (const run of s.runs) {
     const cover = sim.power.run.get(run.id);
     if (cover?.grid !== grid) continue;
-    if (run.lights && sim.lightsWanted(run) && cover.share >= COVER_NEEDED) out.push({ key: `r${run.id}`, kw: lightsDemand(sim, run), rank: 3 });
-    if (run.snowmaking && sim.gunsWanted(run)) out.push({ key: `g${run.id}`, kw: gunsDemand(sim, run) * cover.share, rank: 4 });
+    if (run.lights && sim.lightsWanted(run) && cover.share >= COVER_NEEDED) out.push({ key: `r${run.id}`, kw: lightsDemand(sim, run), rank: 3, order: run.id });
+    if (run.snowmaking && sim.gunsWanted(run)) out.push({ key: `g${run.id}`, kw: gunsDemand(sim, run) * cover.share, rank: 4, order: run.id });
   }
-  return out.sort((a, b) => a.rank - b.rank || a.kw - b.kw);
+  return out.sort((a, b) => a.rank - b.rank || a.order - b.order);
 }
 
 /** Balances every grid, charges for what was used, and records what is without power. */

@@ -12,6 +12,7 @@ import { rollAvalanches, updateAvalancheHazard } from './safety';
 import { emptyLedger, type Sim } from './sim';
 import { EVENING_CALL, callEvening, fairNightPrice, litRuns } from './evening';
 import { fairTubingPrice, planTubers } from './tubing';
+import { runPower } from './power';
 import { finishSnowmaking, heightFactor, workNight } from './snow';
 import type { DayRecord, SeasonSummary } from './types';
 import { rollForecast, rollWeather } from './weather';
@@ -89,6 +90,7 @@ export function openDay(sim: Sim, first = false): void {
   s.effects = s.effects.filter((e) => e.daysLeft > 0);
 
   updateWindHold(sim);
+  runPower(sim, 0);
   sim.refreshRoutes();
   if (!first) {
     const h = holiday(s);
@@ -112,6 +114,11 @@ export function openDay(sim: Sim, first = false): void {
 function warnAboutPower(sim: Sim): void {
   const dead = sim.state.lifts.filter((l) => l.open && !sim.power.lift.get(l.id)?.hasSource);
   if (dead.length > 0) sim.alert('warn', `No cable reaches ${dead.map((l) => l.name).join(', ')}`, dead[0].base);
+  const short = sim.state.lifts.filter((l) => sim.unpowered.has(`l${l.id}`) && sim.power.lift.get(l.id)?.hasSource);
+  if (short.length > 0) {
+    const g = sim.power.lift.get(short[0].id)!;
+    sim.alert('bad', `Not enough power for ${short.map((l) => l.name).join(', ')}: ${Math.round(g.demand)} kW needed, ${Math.round(g.capacity)} available. Add a source`, short[0].base);
+  }
   const dark = sim.state.buildings.find((b) => sim.unpowered.has(`b${b.id}`));
   if (dark) sim.alert('warn', `${dark.name} has no power`, dark);
 }

@@ -1,5 +1,5 @@
 import {
-  buildBuilding, buildLift, buildRun, extendLift, extensionTop, planBuilding, planExtension, planLift, planRun, suggestRoute,
+  buildBuilding, buildLift, buildRun, doorstep, extendLift, extensionTop, planBuilding, planExtension, planLift, planRun, suggestRoute,
   type Plan, type RunPlan,
 } from './sim/actions';
 import {
@@ -467,7 +467,7 @@ export class Game {
           lines: [
             `${Math.round(p.length)} m, ${Math.round(p.vertical)} m drop`,
             `Steepest ${Math.round(p.steep)}°, rides like a ${RATINGS[p.suggested].short.toLowerCase()}`,
-            live.ok ? `Ends at ${live.endsAt}` : live.reason,
+            live.ok ? (live.deadEnd ? `Ends at ${live.deadEnd}, with no way on yet` : `Ends at ${live.endsAt}`) : live.reason,
           ],
           tone: live.ok ? 'ok' : live.reason.startsWith('End at') ? 'info' : 'bad',
         };
@@ -643,6 +643,7 @@ export class Game {
     this.tip = { x, y, lines: [], tone: 'info' };
     const t = this.tool;
     if (t.kind === 'run') {
+      if (t.points.length > 0) this.hover = doorstep(this.sim, this.hover, t.points[t.points.length - 1], t.width);
       this.refreshRun();
       return;
     }
@@ -720,6 +721,7 @@ export class Game {
         }
       } else {
         if (this.runPlan?.endsAt && this.runPlan.ok) return;
+        p = doorstep(this.sim, p, t.points[t.points.length - 1], t.width);
         if (dist(t.points[t.points.length - 1], p) < 8) return;
       }
       t.points.push(p);
