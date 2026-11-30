@@ -284,6 +284,7 @@ function BuildBar({ game }: { game: Game }) {
         ))}
         <i class="sep" />
         <button class={`tool ${game.slopeView ? 'on' : ''}`} aria-pressed={game.slopeView} onClick={() => game.setSlope(!game.slopeView)}><Icon name="slope" size={22} />Slopes</button>
+        <button class={`tool ${game.edges ? 'on' : ''}`} aria-pressed={game.edges} title="Outline every polygon of the ground (P)" onClick={() => game.setEdges(!game.edges)}><Icon name="edges" size={22} />Polygons</button>
         <button class={`tool ${game.trailMap ? 'on' : ''}`} aria-pressed={game.trailMap} onClick={() => game.setTrailMap(!game.trailMap)}><Icon name="map" size={22} />Trail map</button>
         <button class={`tool ${game.labels ? 'on' : ''}`} aria-pressed={game.labels} onClick={() => { game.labels = !game.labels; game.notify(); }}><Icon name="label" size={22} />Labels</button>
       </div>

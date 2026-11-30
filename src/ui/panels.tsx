@@ -336,7 +336,7 @@ export function HelpPanel({ game }: { game: Game }) {
           <tr><td>Space, 1 to 4</td><td>Pause, speed</td></tr>
           <tr><td>R</td><td>New run, or turn a building</td></tr>
           <tr><td>Backspace, Enter</td><td>Undo a point, build the run</td></tr>
-          <tr><td>G, T, L</td><td>Slopes, trail map, labels</td></tr>
+          <tr><td>G, P, T, L</td><td>Slopes, polygons, trail map, labels</td></tr>
           <tr><td>Esc or right click</td><td>Cancel</td></tr>
         </tbody>
       </table>

@@ -49,6 +49,7 @@ export class Game {
   buildMenu: BuildMenu = null;
   slopeView = false;
   trailMap = false;
+  edges = false;
   labels = true;
   tip: Tip | null = null;
   toast: { text: string; tone: 'good' | 'bad' } | null = null;
@@ -108,6 +109,7 @@ export class Game {
 
   private enter(): void {
     this.screen = 'game';
+    this.setEdges(this.edges);
     this.world.showcase = false;
     this.speed = 1;
     this.setTool({ kind: 'none' });
@@ -125,6 +127,7 @@ export class Game {
   quit(): void {
     this.save('auto');
     this.screen = 'menu';
+    this.world.setEdges(false);
     this.setTool({ kind: 'none' });
     this.select(null);
     this.frameMenu();
@@ -221,6 +224,12 @@ export class Game {
   setSlope(on: boolean): void {
     this.slopeView = on;
     this.world.setSlopeView(on);
+    this.notify();
+  }
+
+  setEdges(on: boolean): void {
+    this.edges = on;
+    this.world.setEdges(on);
     this.notify();
   }
 
@@ -581,6 +590,9 @@ export class Game {
         return;
       case 'g':
         this.setSlope(!this.slopeView);
+        return;
+      case 'p':
+        this.setEdges(!this.edges);
         return;
       case 't':
         this.setTrailMap(!this.trailMap);

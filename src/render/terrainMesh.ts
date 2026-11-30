@@ -19,7 +19,7 @@ const FINE_STEP = WORLD / FINE;
 export interface TerrainMesh {
   group: THREE.Group;
   material: THREE.MeshLambertMaterial;
-  uniforms: { uPaint: { value: THREE.Texture | null }; uSlope: { value: number } };
+  uniforms: { uPaint: { value: THREE.Texture | null }; uSlope: { value: number }; uEdges: { value: number } };
   /** Height of the rendered surface, so nothing floats above or sinks into a facet. */
   surface: (x: number, z: number) => number;
   triangles: number;
@@ -70,7 +70,7 @@ export function buildTerrainMesh(terrain: Terrain): TerrainMesh {
     rasterize(fine, p, q, r);
   }
 
-  const uniforms = { uPaint: { value: null as THREE.Texture | null }, uSlope: { value: 0 } };
+  const uniforms = { uPaint: { value: null as THREE.Texture | null }, uSlope: { value: 0 }, uEdges: { value: 0 } };
   const material = terrainMaterial(uniforms);
   const group = new THREE.Group();
   for (const bucket of buckets) {
@@ -80,6 +80,10 @@ export function buildTerrainMesh(terrain: Terrain): TerrainMesh {
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(bucket.nor, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(bucket.col, 3));
     geo.setAttribute('aSlope', new THREE.Float32BufferAttribute(bucket.slope, 1));
+    // Corner weights tell the shader how close a pixel is to its triangle's sides.
+    const corners = new Float32Array(bucket.pos.length);
+    for (let i = 0; i < corners.length; i += 9) corners[i] = corners[i + 4] = corners[i + 8] = 1;
+    geo.setAttribute('aCorner', new THREE.BufferAttribute(corners, 3));
     const mesh = new THREE.Mesh(geo, material);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
@@ -247,11 +251,12 @@ function terrainMaterial(uniforms: TerrainMesh['uniforms']): THREE.MeshLambertMa
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uPaint = uniforms.uPaint;
     shader.uniforms.uSlope = uniforms.uSlope;
+    shader.uniforms.uEdges = uniforms.uEdges;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aSlope;\nvarying float vSlope;\nvarying vec2 vPaintUv;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSlope = aSlope;\nvPaintUv = (position.xz + ${HALF.toFixed(1)}) / ${WORLD.toFixed(1)};`);
+      .replace('#include <common>', '#include <common>\nattribute float aSlope;\nattribute vec3 aCorner;\nvarying vec3 vCorner;\nvarying float vSlope;\nvarying vec2 vPaintUv;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSlope = aSlope;\nvCorner = aCorner;\nvPaintUv = (position.xz + ${HALF.toFixed(1)}) / ${WORLD.toFixed(1)};`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D uPaint;\nuniform float uSlope;\nvarying float vSlope;\nvarying vec2 vPaintUv;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uPaint;\nuniform float uSlope;\nuniform float uEdges;\nvarying vec3 vCorner;\nvarying float vSlope;\nvarying vec2 vPaintUv;')
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec4 paint = texture2D(uPaint, vPaintUv);
         if (uSlope > 0.0) {
@@ -263,6 +268,16 @@ function terrainMaterial(uniforms: TerrainMesh['uniforms']): THREE.MeshLambertMa
           diffuseColor.rgb = mix(diffuseColor.rgb, band, uSlope * 0.74);
         }
         vec3 ground = pow(max(diffuseColor.rgb, vec3(0.0)), vec3(1.0 / 2.2)) * (1.0 - paint.a) + paint.rgb;
+        if (uEdges > 0.0) {
+          vec3 px = fwidth(vCorner);
+          vec3 near = smoothstep(px * 0.35, px * 1.25, vCorner);
+          float line = 1.0 - min(near.x, min(near.y, near.z));
+          // Fade out where triangles are only a few pixels wide, or they would merge into a blot.
+          line *= 1.0 - smoothstep(0.2, 0.5, max(px.x, max(px.y, px.z)));
+          // Dark lines on snow, pale ones on rock and dark overlays.
+          vec3 ink = dot(ground, vec3(0.3, 0.59, 0.11)) > 0.5 ? vec3(0.10, 0.20, 0.34) : vec3(0.86, 0.91, 0.97);
+          ground = mix(ground, ink, line * uEdges * 0.75);
+        }
         diffuseColor.rgb = pow(ground, vec3(2.2));`);
   };
   return material;

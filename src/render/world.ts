@@ -158,6 +158,10 @@ export class World {
     this.terrain.uniforms.uSlope.value = on ? 1 : 0;
   }
 
+  setEdges(on: boolean): void {
+    this.terrain.uniforms.uEdges.value = on ? 1 : 0;
+  }
+
   setTrailMap(on: boolean): void {
     this.paint.trailMap = on;
     if (this.sim) this.paint.update(this.sim, true);
