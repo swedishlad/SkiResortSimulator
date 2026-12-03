@@ -313,6 +313,10 @@ export const WAGES = [
 ];
 
 export const PATROLLER_WAGE = 95;
+/** The landowner's share of each day's takings: nothing up to the first limit, then a growing cut. */
+export const LEASE_BANDS: readonly [upTo: number, share: number][] = [[14000, 0], [32000, 0.2], [Infinity, 0.4]];
+/** Property tax, a share of what lifts, runs and buildings are worth, every day. */
+export const PROPERTY_TAX = 0.0015;
 export const CAT_AREA_PER_NIGHT = 15000;
 export const CAT_COST_PER_NIGHT = 80;
 export const START_CASH = 26000;

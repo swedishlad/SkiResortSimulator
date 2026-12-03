@@ -111,8 +111,9 @@ export class Game {
     }, 30);
   }
 
-  start(name: string): void {
+  start(name: string, tutorial = false): void {
     if (name.trim()) this.sim.state.resortName = name.trim();
+    if (tutorial) this.sim.state.tutorial = 0;
     this.enter();
     this.save('auto');
   }

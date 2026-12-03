@@ -180,7 +180,7 @@ export interface Weather {
 export type LedgerKey =
   | 'tickets' | 'food' | 'rentals' | 'lessons' | 'lodging' | 'parking' | 'night' | 'tubing' | 'bonuses'
   | 'wages' | 'lifts' | 'upkeep' | 'grooming' | 'snowmaking' | 'marketing' | 'insurance' | 'interest'
-  | 'energy' | 'claims' | 'construction' | 'repairs';
+  | 'energy' | 'lease' | 'claims' | 'construction' | 'repairs';
 
 export type Ledger = Record<LedgerKey, number>;
 
@@ -224,6 +224,8 @@ export interface Effect {
 
 export interface GameState {
   version: number;
+  /** Step of the guided tour, or -1 (or missing) when it is not running. */
+  tutorial?: number;
   seed: string;
   resortName: string;
   rngState: number;

@@ -249,7 +249,11 @@ function BuildingCard({ game, b }: { game: Game; b: Building }) {
   if (tier.spaces) facts.push(['Parking for', `${tier.spaces} guests`]);
   if (tier.beds) facts.push(['Beds', String(tier.beds)]);
   const kind = sourceKind(b);
-  if (kind) facts.push(['Output now', `${kw(sourceOutput(sim, b))} of ${kw(b.type === 'baseLodge' ? s.hookup : tier.supply ?? 0)}`]);
+  if (kind === 'battery') {
+    const g = sim.power.building.get(b.id);
+    const now = g && g.charging > 0.5 ? `Charging at ${kw(g.charging)}` : g && g.from.battery > 0.5 ? `Giving ${kw(g.from.battery)}` : 'Idle';
+    facts.push(['Batteries now', now], ['Fastest rate', kw(tier.supply ?? 0)]);
+  } else if (kind) facts.push(['Output now', `${kw(sourceOutput(sim, b))} of ${kw(b.type === 'baseLodge' ? s.hookup : tier.supply ?? 0)}`]);
   if (tier.store) facts.push(['Stored', `${Math.round(b.charge ?? 0)} of ${tier.store} kWh`]);
   if (tier.lanes) facts.push(['Lanes', String(tier.lanes)], ['Tubing now', String(s.guests.filter((g) => g.state === 'tubing' && g.buildingId === b.id).length)], ['Tubers today', String(s.tubersToday)]);
   if (buildingDemand(b) > 0) facts.push(['Power', kw(buildingDemand(b))]);

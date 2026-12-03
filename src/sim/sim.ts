@@ -20,7 +20,7 @@ import type { Vec2 } from './geometry';
 export const SAVE_VERSION = 1;
 export const LEDGER_KEYS: LedgerKey[] = [
   'tickets', 'night', 'food', 'rentals', 'lessons', 'lodging', 'parking', 'tubing', 'bonuses',
-  'wages', 'lifts', 'upkeep', 'grooming', 'snowmaking', 'marketing', 'energy', 'insurance', 'interest', 'claims',
+  'wages', 'lifts', 'upkeep', 'grooming', 'snowmaking', 'marketing', 'energy', 'insurance', 'lease', 'interest', 'claims',
   'construction', 'repairs',
 ];
 

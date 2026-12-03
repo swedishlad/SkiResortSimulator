@@ -80,11 +80,11 @@ function GridCard({ game, grid, name }: { game: Game; grid: Grid; name: string }
     <>
       <h3>{name}</h3>
       <Meter label="Load" value={grid.capacity > 0 ? (grid.demand / grid.capacity) * 100 : 100} invert note={`${Math.round(grid.demand)} of ${kw(grid.capacity)}`} />
-      {grid.storage > 0 && <Meter label="Stored" value={(grid.stored / grid.storage) * 100} note={`${Math.round(grid.stored)} of ${Math.round(grid.storage)} kWh`} />}
+      {grid.storage > 0 && <Meter label="Stored" value={(grid.stored / grid.storage) * 100} note={`${Math.round(grid.stored)} of ${Math.round(grid.storage)} kWh${batteryFlow(grid)}`} />}
       <dl class="facts">
         {sources.map((b) => {
           const kind = sourceKind(b)!;
-          return [<dt key={`${b.id}t`}>{b.name} <span class="muted small">{SOURCE[kind].toLowerCase()}</span></dt>, <dd key={`${b.id}d`}>{kw(sourceOutput(sim, b))}</dd>];
+          return [<dt key={`${b.id}t`}>{b.name} <span class="muted small">{SOURCE[kind].toLowerCase()}</span></dt>, <dd key={`${b.id}d`}>{kind === 'battery' ? `${Math.round(b.charge ?? 0)} kWh` : kw(sourceOutput(sim, b))}</dd>];
         })}
       </dl>
       <dl class="facts">
@@ -92,6 +92,12 @@ function GridCard({ game, grid, name }: { game: Game; grid: Grid; name: string }
       </dl>
     </>
   );
+}
+
+function batteryFlow(grid: Grid): string {
+  if (grid.charging > 0.5) return `, charging ${kw(grid.charging)}`;
+  if (grid.from.battery > 0.5) return `, giving ${kw(grid.from.battery)}`;
+  return '';
 }
 
 /** Power status for something in the inspector, with a one-click cable when it has none. */

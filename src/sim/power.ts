@@ -39,6 +39,8 @@ export interface Grid {
   from: Record<SourceKind, number>;
   stored: number;
   storage: number;
+  /** Going into batteries right now, kW. */
+  charging: number;
   hasSource: boolean;
 }
 
@@ -165,7 +167,7 @@ export function buildPowerMap(sim: Sim): PowerMap {
     if (!g) {
       g = {
         id: map.grids.length, buildings: [], lifts: [], lines: [], capacity: 0, demand: 0, served: 0,
-        from: { utility: 0, diesel: 0, wind: 0, solar: 0, battery: 0 }, stored: 0, storage: 0, hasSource: false,
+        from: { utility: 0, diesel: 0, wind: 0, solar: 0, battery: 0 }, stored: 0, storage: 0, charging: 0, hasSource: false,
       };
       byRoot.set(root, g);
       map.grids.push(g);
@@ -253,17 +255,20 @@ function loads(sim: Sim, grid: Grid): Load[] {
   return out.sort((a, b) => a.rank - b.rank || a.order - b.order);
 }
 
+/** Share of a battery kept back by day for when the grid runs short. */
+export const BATTERY_RESERVE = 0.3;
+
 /** Balances every grid, charges for what was used, and records what is without power. */
 export function runPower(sim: Sim, hours: number): void {
   const s = sim.state;
   const off = new Set<string>();
+  const night = s.phase === 'night';
   for (const grid of sim.power.grids) {
     const wants = loads(sim, grid);
     const free = { wind: 0, solar: 0 };
     let utility = 0;
     let diesel = 0;
-    let battery = 0;
-    const batteries: Building[] = [];
+    const cells: { b: Building; supply: number; store: number }[] = [];
     grid.stored = 0;
     grid.storage = 0;
     for (const id of grid.buildings) {
@@ -276,12 +281,17 @@ export function runPower(sim: Sim, hours: number): void {
       else if (kind === 'diesel') diesel += kw;
       else {
         const t = BUILDING_TYPES[b.type].tiers[b.tier];
-        batteries.push(b);
-        grid.stored += b.charge ?? 0;
+        b.charge = clamp(b.charge ?? 0, 0, t.store ?? 0);
+        cells.push({ b, supply: t.supply ?? 0, store: t.store ?? 0 });
+        grid.stored += b.charge;
         grid.storage += t.store ?? 0;
-        battery += Math.min(kw, (b.charge ?? 0) / Math.max(0.1, hours));
       }
     }
+    const span = Math.max(1 / 60, hours);
+    // What the batteries could give: all of it, and only what is above the day reserve.
+    const canGive = (keep: number): number =>
+      cells.reduce((a, c) => a + Math.min(c.supply, Math.max(0, (c.b.charge ?? 0) - c.store * keep) / span), 0);
+    const battery = canGive(0);
     grid.capacity = free.wind + free.solar + battery + utility + diesel;
     grid.demand = wants.reduce((a, w) => a + w.kw, 0);
     let left = grid.capacity + 1e-6;
@@ -292,7 +302,8 @@ export function runPower(sim: Sim, hours: number): void {
         grid.served += w.kw;
       } else off.add(w.key);
     }
-    // Free power first, then stored, then bought, then burned.
+    // Free power first. By day stored power comes next (it was bought cheap at night), down to a reserve
+    // kept for shortfalls; at night the grid is cheap, so batteries only help when it runs short.
     let need = grid.served;
     const take = (available: number): number => {
       const used = Math.min(need, available);
@@ -301,29 +312,34 @@ export function runPower(sim: Sim, hours: number): void {
     };
     const wind = take(free.wind);
     const solar = take(free.solar);
-    const fromBattery = take(battery);
+    let fromBattery = night ? 0 : take(canGive(BATTERY_RESERVE));
     const bought = take(utility);
+    fromBattery += take(battery - fromBattery);
     const burned = take(diesel);
     grid.from = { wind, solar, battery: fromBattery, utility: bought, diesel: burned };
+    grid.charging = 0;
     if (hours > 0) {
+      let price = bought * (night ? NIGHT_PRICE : UTILITY_PRICE);
+      // Drain the batteries in proportion to what each holds.
+      const held = cells.reduce((a, c) => a + (c.b.charge ?? 0), 0);
+      for (const c of cells) {
+        if (held > 0) c.b.charge = Math.max(0, (c.b.charge ?? 0) - (fromBattery * hours * (c.b.charge ?? 0)) / held);
+      }
+      // Fill them from spare wind and sun, and at night from the grid at the night rate.
       let surplus = free.wind + free.solar - wind - solar;
-      const night = s.phase === 'night';
-      let price = bought * UTILITY_PRICE;
-      const spare = night ? utility - bought : 0;
-      let draw = fromBattery * hours;
-      for (const b of batteries) {
-        const t = BUILDING_TYPES[b.type].tiers[b.tier];
-        const used = Math.min(draw, b.charge ?? 0);
-        b.charge = (b.charge ?? 0) - used;
-        draw -= used;
-        // Cheap night power tops up what the wind and sun leave empty.
-        const room = Math.min(t.supply ?? 0, ((t.store ?? 0) - b.charge) / hours);
+      let spare = night && fromBattery === 0 ? utility - bought : 0;
+      for (const c of cells) {
+        let room = Math.min(c.supply, (c.store - (c.b.charge ?? 0)) / hours);
         const gain = Math.min(room, surplus);
         surplus -= gain;
-        const paid = fromBattery > 0 ? 0 : Math.min(room - gain, spare);
+        room -= gain;
+        const paid = Math.max(0, Math.min(room, spare));
+        spare -= paid;
         price += paid * NIGHT_PRICE;
-        b.charge += (gain + paid) * hours;
+        c.b.charge = Math.min(c.store, (c.b.charge ?? 0) + (gain + paid) * hours);
+        grid.charging += gain + paid;
       }
+      grid.stored = cells.reduce((a, c) => a + (c.b.charge ?? 0), 0);
       const cost = (price + burned * DIESEL_PRICE) * hours;
       if (cost > 0) sim.spend('energy', cost);
       s.energyToday += grid.served * hours;

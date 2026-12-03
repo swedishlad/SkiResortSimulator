@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { borrow, repay, setLiftOpen, setRunOpen } from '../sim/actions';
-import { LIFT_TYPES, LOAN_RATE, LOAN_STEP, MAINTENANCE, MARKETING, MIN_DEPTH, WAGES, WILD_DEPTH } from '../sim/config';
+import { LEASE_BANDS, LIFT_TYPES, LOAN_RATE, LOAN_STEP, MAINTENANCE, MARKETING, MIN_DEPTH, PROPERTY_TAX, WAGES, WILD_DEPTH } from '../sim/config';
 import { dailyCosts, operatingProfit, revenue } from '../sim/days';
 import { eveningDemand, fairNightPrice, litRuns } from '../sim/evening';
 import { fairTubingPrice, tubingDemand } from '../sim/tubing';
@@ -10,6 +10,7 @@ import { lineLength } from '../sim/lifts';
 import { catCount } from '../sim/snow';
 import type { LedgerKey } from '../sim/types';
 import { money, shortMoney, type Game } from '../game';
+import { startTutorial } from './tutorial';
 import { BarChart, LineChart, Meter } from './charts';
 import { Icon, TrailMark } from './icons';
 
@@ -38,7 +39,7 @@ const LABELS: Record<LedgerKey, string> = {
   tickets: 'Lift tickets', food: 'Food', rentals: 'Rentals', lessons: 'Lessons', lodging: 'Hotel rooms', parking: 'Parking',
   night: 'Evening tickets', tubing: 'Tubing', energy: 'Electricity',
   bonuses: 'Goals and events', wages: 'Wages', lifts: 'Lift operation', upkeep: 'Building and run upkeep', grooming: 'Grooming',
-  snowmaking: 'Snowmaking', marketing: 'Marketing', insurance: 'Insurance', interest: 'Loan interest', claims: 'Claims and fines',
+  snowmaking: 'Snowmaking', marketing: 'Marketing', insurance: 'Insurance', lease: 'Mountain lease and tax', interest: 'Loan interest', claims: 'Claims and fines',
   construction: 'Construction', repairs: 'Repairs',
 };
 
@@ -48,7 +49,7 @@ export function FinancePanel({ game }: { game: Game }) {
   const days = s.history.slice(-30);
   const last = s.history[s.history.length - 1];
   const due = dailyCosts(sim);
-  const owed = due.wages + due.lifts + due.upkeep + due.insurance + due.interest + due.marketing;
+  const owed = due.wages + due.lifts + due.upkeep + due.insurance + due.lease + due.interest + due.marketing;
   const keys = (Object.keys(LABELS) as LedgerKey[]).filter((k) => Math.round(s.ledger[k]) !== 0 || (last && last.ledger[k] !== 0));
   return (
     <Panel title="Finances" onClose={() => game.openPanel(null)}>
@@ -79,7 +80,8 @@ export function FinancePanel({ game }: { game: Game }) {
           </tr>
         </tfoot>
       </table>
-      <p class="muted small">Wages, upkeep and insurance are paid at closing: about {money(owed)} tonight. Construction is not counted in operating profit.</p>
+      <p class="muted small">Wages, upkeep, insurance and the lease are paid at closing: about {money(owed)} tonight. Construction is not counted in operating profit.</p>
+      <p class="muted small">The landowner's lease takes nothing on the first {money(LEASE_BANDS[0][0])} of a day's takings, {LEASE_BANDS[1][1] * 100}% up to {money(LEASE_BANDS[1][0])} and {LEASE_BANDS[2][1] * 100}% beyond. Property tax is {(PROPERTY_TAX * 100).toFixed(2)}% of what the resort is worth, every day.</p>
       <h3>Bank</h3>
       <div class="row between">
         <span>Loan {money(s.loan)} of {money(sim.loanLimit)}</span>
@@ -327,6 +329,7 @@ export function waitLabel(seconds: number): string {
 export function HelpPanel({ game }: { game: Game }) {
   return (
     <Panel title="How to play" onClose={() => game.openPanel(null)}>
+      <button class="btn wide" onClick={() => { startTutorial(game); game.openPanel(null); }}>Take the guided tour</button>
       <h3>The loop</h3>
       <p>Lifts carry guests up, runs bring them down. Every run starts at the top of a lift (or branches off another run) and ends at a lift, any lodge or another run. Happy guests raise your reputation, and reputation fills the parking lot.</p>
       <h3>Ratings matter</h3>
@@ -346,6 +349,7 @@ export function HelpPanel({ game }: { game: Game }) {
         <li>Slow rescues. Patrol huts high on the mountain cut response times.</li>
         <li>Steep runs after a big storm. Close them, or buy a patrol station to clear slides.</li>
         <li>Thaws. Snowmaking keeps low runs open, if it has power.</li>
+        <li>Growing pains. Big crowds need more staff for each guest, and the landowner takes a bigger share of busy days. Raise prices and improve the experience rather than only packing more people in.</li>
         <li>Power. Lifts, lodges, lights and snow guns all need it. Things close together share a grid; anything further needs a cable. Short grids shut down snow guns first, then lights, lifts and buildings.</li>
         <li>Evenings. Floodlight a run, lay a cable beside it and turn on night skiing in Operations.</li>
         <li>Powder days. Off-piste runs are free and draw experts after a storm.</li>

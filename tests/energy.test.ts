@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   addPark, addSnowmaking, buildBuilding, buildLift, buildRun, demolish, planBuilding, planLift, planRun, suggestRoute, upgradeLift,
 } from '../src/sim/actions';
-import { WILD_DEPTH, type Rating } from '../src/sim/config';
+import { BUILDING_TYPES, WILD_DEPTH, type Rating } from '../src/sim/config';
 import { addLights, afterDusk, dayEnd, eveningDemand, litRuns } from '../src/sim/evening';
 import { dist, type Vec2 } from '../src/sim/geometry';
 import { runAppeal } from '../src/sim/guests';
-import { buildCable, connect, liftDemand, planCable, runPower, sourceOutput } from '../src/sim/power';
+import { BATTERY_RESERVE, buildCable, connect, liftDemand, planCable, runPower, sourceOutput } from '../src/sim/power';
 import { loadGame, newGame, serialize, type Sim } from '../src/sim/sim';
 import { wearRun, workNight } from '../src/sim/snow';
 import { tubingDemand, tubingLine } from '../src/sim/tubing';
@@ -161,6 +161,48 @@ describe('electricity', () => {
     for (let i = 0; i < 4; i++) runPower(sim, 0.25);
     expect(battery.charge!).toBeLessThan(full);
     expect(battery.charge!).toBeGreaterThanOrEqual(0);
+  });
+
+  it('fills a battery from the grid overnight and uses it the next day', () => {
+    const sim = opened();
+    const battery = place(sim, 'battery', sim.net.home);
+    const store = BUILDING_TYPES.battery.tiers[0].store!;
+    sim.state.phase = 'night';
+    sim.state.minute = 20 * 60;
+    sim.state.ledger.energy = 0;
+    for (let i = 0; i < 40; i++) runPower(sim, 0.25);
+    expect(battery.charge!).toBeGreaterThan(store * 0.95);
+    // Night power is bought at the cheap rate.
+    expect(-sim.state.ledger.energy / (store + 40 * 0.25 * 3)).toBeLessThan(0.12);
+
+    const dayCost = (charge: number): number => {
+      battery.charge = charge;
+      sim.state.phase = 'day';
+      sim.state.minute = 10 * 60;
+      sim.state.ledger.energy = 0;
+      for (let i = 0; i < 8; i++) runPower(sim, 0.25);
+      return -sim.state.ledger.energy;
+    };
+    const empty = dayCost(0);
+    const full = dayCost(store);
+    expect(empty).toBeGreaterThan(0);
+    expect(full).toBeLessThan(empty * 0.5);
+    // A share is held back for shortages.
+    dayCost(store);
+    for (let i = 0; i < 200; i++) runPower(sim, 0.25);
+    expect(battery.charge!).toBeGreaterThan(store * (BATTERY_RESERVE - 0.02));
+  });
+
+  it('batteries cover a shortage from their reserve', () => {
+    const sim = opened();
+    const battery = place(sim, 'battery', sim.net.home);
+    sim.state.hookup = 1;
+    battery.charge = BUILDING_TYPES.battery.tiers[0].store!;
+    sim.state.minute = 10 * 60;
+    runPower(sim, 0.25);
+    const lift = sim.state.lifts[0];
+    expect(sim.unpowered.has(`l${lift.id}`)).toBe(false);
+    expect(sim.power.lift.get(lift.id)!.from.battery).toBeGreaterThan(0);
   });
 
   it('free power saves money', () => {

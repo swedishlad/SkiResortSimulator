@@ -23,6 +23,9 @@ it('balance report', () => {
       `cash${h.cash} nw${h.netWorth} L${sim.state.lifts.length} R${sim.state.runs.length} B${sim.state.buildings.length} ` +
       `wait${wait} $${sim.state.ticketPrice} | ${top}`,
     );
+    if (process.env.DETAIL) {
+      rows.push(`      ${Object.entries(h.ledger).filter(([, v]) => v !== 0).map(([k, v]) => `${k}${v}`).join(' ')}`);
+    }
   });
   rows.push(`bankrupt=${sim.state.bankrupt} ms/day=${((performance.now() - t0) / days).toFixed(0)} ratings=${sim.state.runs.map((r) => r.rating).join('')}`);
   process.stdout.write(`${rows.join('\n')}\n`);

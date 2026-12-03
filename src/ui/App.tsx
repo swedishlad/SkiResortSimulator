@@ -15,6 +15,7 @@ import { Icon, Stars, TrailMark, WeatherIcon } from './icons';
 import { Inspector, RatingPicker, gains } from './inspector';
 import { FinancePanel, GuestsPanel, HelpPanel, OperationsPanel, TrailsPanel } from './panels';
 import { CableTool, PowerPanel, kw, outages } from './power';
+import { Tutorial, tutorialActive } from './tutorial';
 
 export function App({ game }: { game: Game }) {
   const [, tick] = useReducer((n: number) => n + 1, 0);
@@ -41,6 +42,7 @@ function Menu({ game }: { game: Game }) {
   const [seed, setSeed] = useState(t.seed);
   const [name, setName] = useState('');
   const saves = game.saves();
+  const [tour, setTour] = useState(saves.length === 0);
   const roll = (next: string) => {
     setSeed(next);
     game.survey(next);
@@ -73,7 +75,11 @@ function Menu({ game }: { game: Game }) {
           <button class="btn wide" disabled={game.busy} onClick={() => roll(randomSeed())}><Icon name="dice" /> Different mountain</button>
         </div>
         <input class="text" value={name} placeholder={`Resort name (${t.name})`} maxLength={28} aria-label="Resort name" onInput={(e) => setName(e.currentTarget.value)} />
-        <button class="btn primary wide big" disabled={game.busy} onClick={() => game.start(name)}>Build here</button>
+        <label class="check">
+          <input type="checkbox" checked={tour} onChange={() => setTour(!tour)} />
+          <span>Show me how to play <small class="muted">A short guided tour for first-time resort owners</small></span>
+        </label>
+        <button class="btn primary wide big" disabled={game.busy} onClick={() => game.start(name, tour)}>Build here</button>
         {saves.length > 0 && (
           <div class="saves">
             <h3>Continue</h3>
@@ -102,8 +108,8 @@ function Hud({ game }: { game: Game }) {
   return (
     <>
       <TopBar game={game} />
-      <div class="left">
-        <Goals game={game} />
+      <div class={`left ${tutorialActive(game) ? 'touring' : ''}`}>
+        {tutorialActive(game) ? <Tutorial game={game} /> : <Goals game={game} />}
         <Alerts game={game} />
       </div>
       <div class="right">
@@ -117,7 +123,7 @@ function Hud({ game }: { game: Game }) {
           {game.tip.lines.map((l, i) => <div key={i}>{l}</div>)}
         </div>
       )}
-      {s.runs.length === 0 && game.tool.kind === 'none' && !game.panel && !s.pendingEvent && <Welcome game={game} />}
+      {s.runs.length === 0 && game.tool.kind === 'none' && !game.panel && !s.pendingEvent && !tutorialActive(game) && <Welcome game={game} />}
       {s.pendingEvent && <EventDialog game={game} />}
       {s.seasonSummary && <SeasonDialog game={game} />}
       {s.bankrupt && <BankruptDialog game={game} />}
@@ -154,14 +160,14 @@ function TopBar({ game }: { game: Game }) {
       </div>
       <div class="time">
         <b class="clock">{clock(s.minute)}</b>
-        <div class="speeds">
+        <div class="speeds" data-tut="speeds">
           <button class={game.speed === 0 ? 'on' : ''} onClick={() => game.setSpeed(game.speed === 0 ? game.lastSpeed : 0)} aria-label={game.speed === 0 ? 'Resume' : 'Pause'}>
             <Icon name={game.speed === 0 ? 'play' : 'pause'} size={14} fill />
           </button>
           {speeds.map(([v, label]) => <button key={v} class={game.speed === v ? 'on' : ''} onClick={() => game.setSpeed(v)}>{label}</button>)}
         </div>
       </div>
-      <div class="weather" tabIndex={0}>
+      <div class="weather" tabIndex={0} data-tut="weather">
         <WeatherIcon kind={s.weather.kind} />
         <span>{WEATHER_LABEL[s.weather.kind]} {s.weather.temp}°</span>
         <div class="forecast">
@@ -181,13 +187,13 @@ function TopBar({ game }: { game: Game }) {
           <b class={s.cash < 0 ? 'bad' : ''}>{shortMoney(s.cash)}</b>
           <span>{today >= 0 ? '+' : ''}{shortMoney(today)} today</span>
         </button>
-        <button class="stat" onClick={() => game.openPanel('power')} title={dark > 0 ? `${dark} without power` : 'Electricity in use and available'}>
+        <button class="stat" data-tut="power-stat" onClick={() => game.openPanel('power')} title={dark > 0 ? `${dark} without power` : 'Electricity in use and available'}>
           <b class={dark > 0 || draw > supply * 0.95 ? 'bad' : ''}>{Math.round(draw)}<small>/{kw(supply)}</small></b><span>{dark > 0 ? `${dark} without power` : 'power'}</span>
         </button>
         <button class="stat" onClick={() => game.openPanel('guests')} title="Guests on the mountain">
           <b>{s.guests.length}</b><span>guests</span>
         </button>
-        <button class="stat" onClick={() => game.openPanel('guests')} title={`Reputation ${sim.stars.toFixed(1)} stars`}>
+        <button class="stat" data-tut="stars" onClick={() => game.openPanel('guests')} title={`Reputation ${sim.stars.toFixed(1)} stars`}>
           <Stars value={sim.stars} /><span>reputation</span>
         </button>
         <button class="stat" onClick={() => game.openPanel('guests')} title="Guest satisfaction">
@@ -290,7 +296,7 @@ function BuildBar({ game }: { game: Game }) {
               const t = BUILDING_TYPES[id];
               const locked = sim.stars < t.tiers[0].minStars;
               return (
-                <button key={id} class={`card ${game.tool.kind === 'building' && game.tool.type === id ? 'on' : ''}`} disabled={locked} onClick={() => game.startBuilding(id)}>
+                <button key={id} data-tut={`build-${id}`} class={`card ${game.tool.kind === 'building' && game.tool.type === id ? 'on' : ''}`} disabled={locked} onClick={() => game.startBuilding(id)}>
                   <b>{t.name}</b>
                   <small>{t.blurb} {gains(null, t.tiers[0])}.</small>
                   {t.tiers[0].power ? <small class="draw"><Icon name="bolt" size={11} /> uses {kw(t.tiers[0].power)}</small> : null}
@@ -307,16 +313,16 @@ function BuildBar({ game }: { game: Game }) {
         </div>
       )}
       <div class="bar">
-        <button class={`tool ${game.tool.kind === 'run' ? 'on' : ''}`} onClick={() => (game.tool.kind === 'run' ? game.setTool({ kind: 'none' }) : game.startRun())}><Icon name="run" size={22} />Run</button>
-        <button class={`tool ${menu === 'lifts' ? 'on' : ''}`} onClick={() => toggle('lifts')}><Icon name="lift" size={22} />Lifts</button>
+        <button data-tut="run" class={`tool ${game.tool.kind === 'run' ? 'on' : ''}`} onClick={() => (game.tool.kind === 'run' ? game.setTool({ kind: 'none' }) : game.startRun())}><Icon name="run" size={22} />Run</button>
+        <button data-tut="lifts" class={`tool ${menu === 'lifts' ? 'on' : ''}`} onClick={() => toggle('lifts')}><Icon name="lift" size={22} />Lifts</button>
         <button class={`tool ${menu === 'lodging' ? 'on' : ''}`} onClick={() => toggle('lodging')}><Icon name="lodge" size={22} />Lodges</button>
-        <button class={`tool ${menu === 'services' ? 'on' : ''}`} onClick={() => toggle('services')}><Icon name="service" size={22} />Services</button>
+        <button data-tut="services" class={`tool ${menu === 'services' ? 'on' : ''}`} onClick={() => toggle('services')}><Icon name="service" size={22} />Services</button>
         <i class="sep" />
         {tabs.map(([id, icon, label]) => (
-          <button key={id} class={`tool ${game.panel === id ? 'on' : ''}`} onClick={() => game.openPanel(id)}><Icon name={icon} size={22} />{label}</button>
+          <button key={id} data-tut={`tab-${id}`} class={`tool ${game.panel === id ? 'on' : ''}`} onClick={() => game.openPanel(id)}><Icon name={icon} size={22} />{label}</button>
         ))}
         <i class="sep" />
-        <button class={`tool ${game.slopeView ? 'on' : ''}`} aria-pressed={game.slopeView} onClick={() => game.setSlope(!game.slopeView)}><Icon name="slope" size={22} />Slopes</button>
+        <button data-tut="slopes" class={`tool ${game.slopeView ? 'on' : ''}`} aria-pressed={game.slopeView} onClick={() => game.setSlope(!game.slopeView)}><Icon name="slope" size={22} />Slopes</button>
         <button class={`tool ${game.edges ? 'on' : ''}`} aria-pressed={game.edges} title="Outline every polygon of the ground (P)" onClick={() => game.setEdges(!game.edges)}><Icon name="edges" size={22} />Polygons</button>
         <button class={`tool ${game.trailMap ? 'on' : ''}`} aria-pressed={game.trailMap} onClick={() => game.setTrailMap(!game.trailMap)}><Icon name="map" size={22} />Trail map</button>
         <button class={`tool ${game.labels ? 'on' : ''}`} aria-pressed={game.labels} onClick={() => { game.labels = !game.labels; game.notify(); }}><Icon name="label" size={22} />Labels</button>
@@ -375,9 +381,9 @@ function RunTool({ game }: { game: Game }) {
         {plan?.ok && plan.deadEnd && <p class="callout bad">Guests have no way on from {plan.deadEnd} yet, so nobody will ski this. Put a lift nearby, or another run going past it.</p>}
         <div class="row">
           <button class="btn" disabled={t.points.length === 0} onClick={() => game.undoPoint()}><Icon name="undo" /> Undo</button>
-          <button class="btn" onClick={() => game.autoRoute()}><Icon name="route" /> Find a route</button>
+          <button class="btn" data-tut="find-route" onClick={() => game.autoRoute()}><Icon name="route" /> Find a route</button>
         </div>
-        <button class="btn primary wide" disabled={!plan?.ok} onClick={() => game.confirmRun()}>{t.wild ? 'Open off-piste' : 'Build run'}{plan?.ok && plan.cost > 0 ? ` for ${money(plan.cost)}` : ''}</button>
+        <button class="btn primary wide" data-tut="build-run" disabled={!plan?.ok} onClick={() => game.confirmRun()}>{t.wild ? 'Open off-piste' : 'Build run'}{plan?.ok && plan.cost > 0 ? ` for ${money(plan.cost)}` : ''}</button>
       </div>
     </section>
   );

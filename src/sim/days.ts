@@ -1,5 +1,6 @@
 import {
-  BUILDING_TYPES, LIFT_TYPES, LOAN_RATE, MAINTENANCE, MARKETING, OVERDRAFT_DAYS, PATROLLER_WAGE, SEASON_DAYS, WAGES,
+  BUILDING_TYPES, LEASE_BANDS, LIFT_TYPES, LOAN_RATE, MAINTENANCE, MARKETING, OVERDRAFT_DAYS, PATROLLER_WAGE, PROPERTY_TAX,
+  SEASON_DAYS, WAGES,
 } from './config';
 import {
   demand, fairPrice, holiday, hotelBeds, lessonSlots, parkingSpaces, rentalSets, skillDemand,
@@ -231,7 +232,28 @@ function admitTuber(sim: Sim): void {
 
 // --- Evening -----------------------------------------------------------------------------------
 
-export function dailyCosts(sim: Sim): { wages: number; lifts: number; upkeep: number; insurance: number; interest: number; marketing: number } {
+/** The landowner's cut of a day's takings. */
+export function leaseFor(takings: number): number {
+  let owed = 0;
+  let from = 0;
+  for (const [upTo, share] of LEASE_BANDS) {
+    owed += Math.max(0, Math.min(takings, upTo) - from) * share;
+    from = upTo;
+  }
+  return owed;
+}
+
+export interface DailyCosts {
+  wages: number;
+  lifts: number;
+  upkeep: number;
+  insurance: number;
+  lease: number;
+  interest: number;
+  marketing: number;
+}
+
+export function dailyCosts(sim: Sim): DailyCosts {
   const s = sim.state;
   // Office and snow clearing on the access road.
   let wages = 60;
@@ -249,8 +271,9 @@ export function dailyCosts(sim: Sim): { wages: number; lifts: number; upkeep: nu
     upkeep += t.upkeep * 0.6;
   }
   wages += s.patrollers.length * PATROLLER_WAGE;
-  // Ticket clerks, cleaners, cooks and lifties scale with the crowd.
-  wages += s.guestsToday * 9 + s.tubersToday * 3.5;
+  // Ticket clerks, cleaners, cooks and lifties scale with the crowd, and big crowds need more of them for each
+  // guest: supervisors, shuttle drivers, traffic and security.
+  wages += s.guestsToday * (9 + 0.016 * s.guestsToday) + s.tubersToday * 3.5;
   // A second shift for the evening session.
   if (s.eveningToday || (s.phase === 'day' && s.nightSkiing && litRuns(sim).length > 0)) wages += 50 + s.lifts.length * 22 + s.patrollers.length * 25;
   for (const r of s.runs) upkeep += (sim.net.runs.get(r.id)?.length ?? 0) * (r.wild ? 0.03 : 0.16);
@@ -259,7 +282,8 @@ export function dailyCosts(sim: Sim): { wages: number; lifts: number; upkeep: nu
     wages: Math.round(wages * WAGES[s.wages].mult),
     lifts: Math.round(lifts * MAINTENANCE[s.maintenance].mult),
     upkeep: Math.round(upkeep),
-    insurance: Math.round(20 + s.guestsToday * 0.9 * (1 + (100 - s.safety) / 28)),
+    insurance: Math.round(20 + s.guestsToday * 1.5 * (1 + (100 - s.safety) / 28)),
+    lease: Math.round(leaseFor(revenue(s.ledger) - s.ledger.bonuses) + sim.assetValue * PROPERTY_TAX),
     interest: Math.round(s.loan * LOAN_RATE),
     marketing: MARKETING[s.marketing].cost,
   };
@@ -284,6 +308,7 @@ export function closeDay(sim: Sim): void {
   sim.spend('lifts', c.lifts);
   sim.spend('upkeep', c.upkeep);
   sim.spend('insurance', c.insurance);
+  if (c.lease) sim.spend('lease', c.lease);
   if (c.interest) sim.spend('interest', c.interest);
   if (c.marketing) sim.spend('marketing', c.marketing);
 
